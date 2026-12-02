@@ -40,11 +40,11 @@ func ButtonClass(v ButtonVariant, small bool) string {
 	if small {
 		return buttonClass(v, "h-8 px-3 text-sm ")
 	}
-	return buttonClass(v, "h-10 px-4 text-base ")
+	return buttonClass(v, "h-10 px-4 text-item ")
 }
 
 func buttonClass(v ButtonVariant, size string) string {
-	base := "motion-hover inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-md font-semibold disabled:opacity-40 " + size
+	base := "motion-hover inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-full font-semibold tracking-ui disabled:opacity-40 " + size
 	switch v {
 	case ButtonDanger:
 		return base + "border border-danger-line-strong bg-transparent text-danger hover:bg-danger-wash"
@@ -53,7 +53,7 @@ func buttonClass(v ButtonVariant, size string) string {
 	case ButtonSecondary:
 		return base + "border border-border bg-transparent text-ink hover:bg-accent-soft"
 	default:
-		return base + "bg-accent text-bone hover:bg-accent/90"
+		return base + "btn-primary bg-accent text-bone hover:bg-accent/90"
 	}
 }
 

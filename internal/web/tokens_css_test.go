@@ -30,12 +30,13 @@ func TestAppCSSDefinesTheGuideNamedTokens(t *testing.T) {
 		"--gap-label", "--gap-help", "--gap-field",
 		"--gap-h1", "--gap-h2", "--gap-h3", "--gap-heading-body", "--gap-para",
 		"--pad-card", "--pad-card-sm", "--gap-card-section", "--gap-inline",
+		"--surface-sel", "--line-soft", "--r-card", "--card-edge-w",
 		"--gap-section", "--gap-section-sm",
 		"--bp-sm", "--bp-md", "--bp-lg", "--bp-xl",
 		"--tip-pad-y", "--tip-pad-x", "--z-popup", "--sb-size", "--sb-thumb", "--sb-thumb-hover", "--sb-thumb-active",
 		"--toast-h", "--icon-sm", "--icon-md", "--icon-lg", "--icon-xl",
 		"--table-pad-y", "--table-pad-x", "--table-pad-y-compact", "--table-pad-x-compact",
-		"--table-head-size", "--table-body-size", "--table-row-hover", "--table-divider",
+		"--table-head-size", "--table-body-size", "--row-hover", "--table-divider",
 	} {
 		if !regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(name) + `:`).MatchString(css) {
 			t.Errorf("app.css does not define %s", name)
@@ -83,10 +84,122 @@ func TestTailwindThemeReferencesTheNamedTokens(t *testing.T) {
 	for _, want := range []string{
 		"--spacing: var(--s-1);",
 		"--radius-sm: var(--r-sm);", "--radius-md: var(--r-md);", "--radius-lg: var(--r-lg);",
-		"--radius-xl: var(--r-xl);", "--radius-full: var(--r-full);",
+		"--radius-xl: var(--r-xl);", "--radius-card: var(--r-card);", "--radius-full: var(--r-full);",
 	} {
 		if !strings.Contains(css, want) {
 			t.Errorf("app.css @theme must contain %q", want)
+		}
+	}
+}
+
+// T3・面: 文字の段（app.css の @theme）と、カードの面（--surface-sel・--line-soft・--card-edge-w）の値。表の見出しは説明の段（13px）、カードの余白 --pad-card は 22px。
+// カードの枠はライトもダークも --card-edge-w: 0px（枠なし。面の色で分ける）。text-xs は @theme から外してある。
+func TestAppCSSTypeScaleAndCardSurfaceTokens(t *testing.T) {
+	css := readAppCSS(t)
+	for _, pat := range []string{
+		`(?m)^\s*--text-section:\s*1rem;`, `(?m)^\s*--text-section--line-height:\s*1\.5;`,
+		`(?m)^\s*--text-item:\s*0\.9375rem;`, `(?m)^\s*--text-item--line-height:\s*1\.5;`,
+		`(?m)^\s*--text-sm:\s*0\.875rem;`, `(?m)^\s*--text-sm--line-height:\s*1\.7;`,
+		`(?m)^\s*--text-desc:\s*0\.8125rem;`, `(?m)^\s*--text-desc--line-height:\s*1\.6;`,
+		`(?m)^\s*--text-tip:\s*0\.75rem;`,
+		`(?m)^\s*--table-head-size:\s*13px;`, `(?m)^\s*--pad-card:\s*22px;`,
+		`(?m)^\s*--card-edge-w:\s*0px;`,
+		`(?m)^\s*--r-card:\s*var\(--r-xl\);`,
+	} {
+		if !regexp.MustCompile(pat).MatchString(css) {
+			t.Errorf("app.css must match %s", pat)
+		}
+	}
+	if regexp.MustCompile(`(?m)^\s*--text-(?:xs|xl|2xl|3xl):`).MatchString(css) {
+		t.Error("app.css must not define --text-xs / xl / 2xl / 3xl (the type scale has no such rung)")
+	}
+}
+
+// #272: 表の行（td の行間 1.5・hover は --row-hover。#283・行頭の名前は項目名の段）と字間（見出し・項目 .01em / 本文・説明 .02em / ナビ・ボタン 0）は、
+// app.css のトークンで持つ。テンプレートは値（px・em・行間）を直書きせず、トークンのクラス（tracking-ui・text-item・hover:bg-(--row-hover)）で参照する。
+func TestTableRowAndTrackingTokens(t *testing.T) {
+	css := readAppCSS(t)
+	for _, pat := range []string{
+		`(?m)^\s*--table-body-leading:\s*1\.5;`,
+		`(?m)^\s*--tracking-heading:\s*0\.01em;`, `(?m)^\s*--tracking-body:\s*0\.02em;`, `(?m)^\s*--tracking-ui:\s*0;`,
+		`(?m)^\s*--text-page-title--letter-spacing:\s*var\(--tracking-heading\);`, `(?m)^\s*--text-section--letter-spacing:\s*var\(--tracking-heading\);`,
+		`(?m)^\s*--text-item--letter-spacing:\s*var\(--tracking-heading\);`, `(?m)^\s*--text-lg--letter-spacing:\s*var\(--tracking-heading\);`,
+		`(?m)^\s*--text-sm--letter-spacing:\s*var\(--tracking-body\);`, `(?m)^\s*--text-desc--letter-spacing:\s*var\(--tracking-body\);`,
+		`(?m)^\s*--text-base--letter-spacing:\s*var\(--tracking-body\);`, `(?m)^\s*--text-tip--letter-spacing:\s*var\(--tracking-body\);`,
+		`(?s)\btd \{\s*line-height:\s*var\(--table-body-leading\);\s*\}`,
+		`(?s)body \{[^}]*letter-spacing:\s*var\(--tracking-body\);`,
+		// forced-colors: hover の背景色の差は消えるので、Highlight の輪郭で示す。
+		`(?s)@media \(forced-colors: active\) \{\s*tbody tr:hover \{[^}]*outline:\s*1px solid Highlight;`,
+	} {
+		if !regexp.MustCompile(pat).MatchString(css) {
+			t.Errorf("app.css must match %s", pat)
+		}
+	}
+	// テンプレートの表の行は --row-hover を参照し、字間・行間の値を直書きしない。ボタンとナビは tracking-ui で字間 0。
+	hard := regexp.MustCompile(`\btracking-\[|\[letter-spacing:|-?[0-9.]+em\b`)
+	err := fs.WalkDir(os.DirFS(filepath.Join(".")), ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".templ") {
+			return err
+		}
+		src := readFile(t, path)
+		if strings.Contains(src, "<tr class=") && strings.Contains(src, "hover:bg-accent-soft") {
+			for _, line := range strings.Split(src, "\n") {
+				if strings.Contains(line, "<tr class=") && strings.Contains(line, "hover:bg-accent-soft") {
+					t.Errorf("%s: 表の行の hover は hover:bg-(--row-hover)（--accent-soft ではない）: %s", path, strings.TrimSpace(line))
+				}
+			}
+		}
+		if m := hard.FindString(src); m != "" {
+			t.Errorf("%s: 字間・行間を直書きしている（%q）。app.css のトークンを使う", path, m)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for file, want := range map[string]string{
+		"atoms/button.templ":     "font-semibold tracking-ui",
+		"organisms/chrome.templ": "text-item font-semibold tracking-ui",
+	} {
+		if !strings.Contains(readFile(t, file), want) {
+			t.Errorf("%s: ボタン・ナビは %q（字間 0）", file, want)
+		}
+	}
+}
+
+// #282: forced-colors（ハイコントラスト）で、主ボタン（.btn-primary）・ナビの現在地（aria-current="page"）・ロゴは、システム色に置き換える。
+// #285: ナビの「接続要求」件数バッジは、塗りが消えるので CanvasText の 1px の輪郭で丸を残す（現在地の行の中は HighlightText）。
+// 状態チップはアイコンで区別できるので変えない。Chromium の forcedColors エミュレーションで確かめた（docs/screenshots/issue-282）。実機のハイコントラストでは確かめていない。
+func TestForcedColorsPrimaryButtonNavAndLogo(t *testing.T) {
+	css := readAppCSS(t)
+	for _, pat := range []string{
+		// 主ボタン: ButtonText の塗り・ButtonFace の字・ButtonText の 1px の輪郭。バックプレートを敷かせない（forced-color-adjust: none）。
+		`(?s)@media \(forced-colors: active\) \{\s*\.btn-primary \{[^}]*forced-color-adjust:\s*none;[^}]*background:\s*ButtonText !important;[^}]*color:\s*ButtonFace !important;[^}]*border:\s*1px solid ButtonText;`,
+		// ナビの現在地: Highlight の地・HighlightText の字。
+		`(?s)@media \(forced-colors: active\) \{\s*#sidebar-nav \[aria-current="page"\] \{[^}]*forced-color-adjust:\s*none;[^}]*background:\s*Highlight !important;[^}]*color:\s*HighlightText !important;`,
+		// 件数バッジ: CanvasText の 1px の輪郭。現在地の行（Highlight の地）の中では HighlightText。
+		`(?s)@media \(forced-colors: active\) \{\s*#sidebar-nav \[data-pending-count\] \{\s*border:\s*1px solid CanvasText;\s*\}\s*#sidebar-nav \[aria-current="page"\] \[data-pending-count\] \{\s*border-color:\s*HighlightText;`,
+		// ロゴ: 画像（地の板つき）は隠し、形だけのマスクを CanvasText で塗る。
+		`(?s)\.brand-forced \{\s*display:\s*none;\s*\}`,
+		`(?s)@media \(forced-colors: active\) \{\s*\.brand-light,\s*\.brand-dark \{\s*display:\s*none !important;`,
+		`(?s)\.brand-forced \{[^}]*display:\s*block;[^}]*background-color:\s*CanvasText;`,
+		`\.brand-forced-lockup \{\s*mask-image:\s*url\("/static/brand/lockup-mono\.svg"\);`,
+		`\.brand-forced-symbol \{\s*mask-image:\s*url\("/static/brand/symbol-mono\.svg"\);`,
+	} {
+		if !regexp.MustCompile(pat).MatchString(css) {
+			t.Errorf("app.css must match %s", pat)
+		}
+	}
+	// マスクの素材は、地の板（rect）・グラデーション・色つきの塗りを持たない（形だけ。色は CSS の CanvasText が決める）。
+	for _, name := range []string{"lockup-mono.svg", "symbol-mono.svg"} {
+		svg := readFile(t, filepath.Join("..", "..", "static", "src", "brand", name))
+		for _, bad := range []string{"<rect", "<defs", "linearGradient", "url(#", "filter="} {
+			if strings.Contains(svg, bad) {
+				t.Errorf("%s に %q がある（地の板・プリズムの線は除く）", name, bad)
+			}
+		}
+		if strings.Count(svg, "<path") == 0 {
+			t.Errorf("%s に形（path）が無い", name)
 		}
 	}
 }
@@ -346,7 +459,7 @@ func TestTooltipShowsOnHoverAndFocusVisible(t *testing.T) {
 		return m[1]
 	}
 	base := rule(".tip")
-	for _, want := range []string{"visibility: hidden;", "padding: var(--tip-pad-y) var(--tip-pad-x);", "border-radius: var(--radius-sm);", "background: var(--ink);", "color: var(--bone);", "font-size: var(--text-xs);", "z-index: var(--z-dropdown);"} {
+	for _, want := range []string{"visibility: hidden;", "padding: var(--tip-pad-y) var(--tip-pad-x);", "border-radius: var(--radius-sm);", "background: var(--ink);", "color: var(--bone);", "font-size: var(--text-tip);", "z-index: var(--z-dropdown);"} {
 		if !strings.Contains(base, want) {
 			t.Errorf(".tip lacks %q:\n%s", want, base)
 		}
@@ -453,7 +566,7 @@ func TestViewerLocalStackingUsesZTokens(t *testing.T) {
 }
 
 // T1・T3（#209）: 文中・値のインライン code は 1 つの書き方で、app.css の `code` ルールが決める（Mono・--accent-soft 地・--r-sm・左右 4px・
-// 大きさは親に従う・文字色 --ink）。テンプレートの <code> には、チップの見た目のクラス（text-xs・px-*・py-*・bg-*・rounded-*・text-*・font-*）を付けない。
+// 大きさは親に従う・文字色 --ink）。テンプレートの <code> には、チップの見た目のクラス（text-desc・px-*・py-*・bg-*・rounded-*・text-*・font-*）を付けない。
 // 付けると画面ごとに大きさ・余白が分かれ、本文の中で 12px に縮む。折り返し・レイアウトのクラス（break-all・min-w-0 など）は付けてよい。
 func TestInlineCodeHasOneStyleFromAppCSS(t *testing.T) {
 	css := readAppCSS(t)
@@ -472,7 +585,7 @@ func TestInlineCodeHasOneStyleFromAppCSS(t *testing.T) {
 
 	codeOpen := regexp.MustCompile(`<code\b[^>]*>`)
 	classAttr := regexp.MustCompile(`class="([^"]*)"`)
-	styled := regexp.MustCompile(`^(text-(xs|sm|base|lg|xl|2xl|3xl|2xs|ink|mute)|px-|py-|p-|bg-|rounded|font-|border)`)
+	styled := regexp.MustCompile(`^(text-(sm|desc|item|section|tip|base|lg|2xs|page-title|ink|mute)|px-|py-|p-|bg-|rounded|font-|border)`)
 	found := 0
 	err := filepath.WalkDir(filepath.Join("..", "web"), func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".templ") {

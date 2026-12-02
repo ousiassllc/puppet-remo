@@ -36,7 +36,9 @@ func TestLayoutLoadsOnlyLocalExternalScriptsInOrder(t *testing.T) {
 	for _, want := range []string{`<link rel="stylesheet" href="/static/css/app.css"`, `hx-ext="response-targets"`, `X-Puppet-Remo`,
 		`id="live-poll"`, `hx-get="/poll"`, `hx-trigger="every 3s"`, `hx-swap="none"`,
 		`id="toast-root"`, `id="alert-root"`, `id="modal-root"`, `id="main"`, `<html lang="ja">`,
-		`<link rel="icon" href="/static/brand/favicon.ico"`, `src="/static/brand/lockup-light.svg"`, `src="/static/brand/lockup-dark.svg"`, `alt="Nefos Remote"`} {
+		`<link rel="icon" href="/static/brand/favicon.ico"`, `src="/static/brand/lockup-light.svg"`, `src="/static/brand/lockup-dark.svg"`, `alt="Nefos Remote"`,
+		// forced-colors 用の形だけのマスク（#282。app.css の .brand-forced-*）。ロックアップのほうが名前（role="img"）を持つ。
+		`class="brand-forced brand-forced-lockup `, `role="img" aria-label="Nefos Remote"></span>`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("layout lacks %q", want)
 		}
@@ -121,7 +123,7 @@ func TestAppsPageStacksCardsAtGapGridLg(t *testing.T) {
 func TestDashboardSeparatesCardsByGapGridLg(t *testing.T) {
 	out := webtest.Render(t, pages.Dashboard(view.Dashboard{Chrome: view.Chrome{Active: view.NavDashboard}}))
 	for _, want := range []string{
-		`<div class="space-y-6"><h1 class="text-3xl font-semibold text-ink">ダッシュボード</h1><div class="flex flex-col gap-6" data-dashboard-sections><div id="running-tasks" hidden>`,
+		`<div class="space-y-6"><h1 class="text-page-title font-semibold text-ink">ダッシュボード</h1><div class="flex flex-col gap-6" data-dashboard-sections><div id="running-tasks" hidden>`,
 		`<div class="grid grid-cols-1 gap-6 lg:grid-cols-2">`,
 	} {
 		if !strings.Contains(out, want) {
@@ -152,7 +154,7 @@ func TestRemoteLayoutLoadsViewerScripts(t *testing.T) {
 		prev = i
 	}
 	// ガター（S5）はモバイル 16px・デスクトップ 24px（ホスト GUI と同じ）。
-	for _, want := range []string{`hx-ext="response-targets"`, `X-Puppet-Remo`, `id="toast-root"`, `id="alert-root"`, `id="viewer-root"`, `<remo-screen-viewer`, `<html lang="ja">`, "space-y-4 p-4 md:p-6", `px-4 text-base text-ink md:px-6">`} {
+	for _, want := range []string{`hx-ext="response-targets"`, `X-Puppet-Remo`, `id="toast-root"`, `id="alert-root"`, `id="viewer-root"`, `<remo-screen-viewer`, `<html lang="ja">`, "space-y-4 p-4 md:p-6", `px-4 text-sm text-ink md:px-6">`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("remote layout lacks %q", want)
 		}
