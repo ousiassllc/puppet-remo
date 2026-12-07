@@ -126,7 +126,7 @@ func navToggle() templ.Component {
 			templ_7745c5c3_Var3 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "<button type=\"button\" class=\"motion-hover inline-flex size-10 shrink-0 items-center justify-center rounded-full text-ink hover:bg-accent-soft md:hidden\" aria-label=\"メニューを開く\" aria-controls=\"sidebar-nav\" aria-expanded=\"false\" data-nav-toggle data-ripple>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 4, "<button type=\"button\" class=\"motion-hover inline-flex size-10 shrink-0 items-center justify-center rounded-md text-ink hover:bg-accent-soft md:hidden\" aria-label=\"メニューを開く\" aria-controls=\"sidebar-nav\" aria-expanded=\"false\" data-nav-toggle data-ripple>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -335,7 +335,7 @@ var navItems = []navItem{
 }
 
 func navLinkClass(active bool) string {
-	base := "motion-hover flex h-10 items-center gap-2 rounded-full px-3 text-item font-semibold tracking-ui "
+	base := "motion-hover flex h-10 items-center gap-2 rounded-md px-3 text-item font-semibold tracking-ui "
 	if active {
 		return base + "bg-accent-soft text-ink"
 	}

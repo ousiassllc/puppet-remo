@@ -199,10 +199,10 @@ export class RemoScreenViewer extends LitElement {
       box-sizing: border-box;
       white-space: nowrap;
       border: 1px solid var(--border);
-      border-radius: var(--r-full);
+      border-radius: var(--r-md);
       background: transparent;
       color: var(--ink);
-      /* atoms.Button（Secondary・Small）と同じ: ピル（--r-full）・SemiBold・高さ 32（h-8）・横 12（px-3）・14px。 */
+      /* atoms.Button（Secondary・Small）と同じ: SemiBold・高さ 32（h-8）・横 12（px-3）・14px。 */
       height: 2rem;
       padding: 0 0.75rem;
       font: inherit;
@@ -245,7 +245,7 @@ export class RemoScreenViewer extends LitElement {
     }
     .banner {
       /* 「対象を表示できません」の覆い（.overlay。ホスト全体）の上に出す（「再開」「別のウィンドウを選ぶ」を押せるように）。
-         枠付きの面なので、atoms.Alert/Notice と同じ角丸 --r-card（16。S1）・padding 12×16（--s-3/--s-4）。
+         枠付きの面なので、atoms.Alert/Notice と同じ角丸 --r-md（S1）・padding 12×16（--s-3/--s-4）。
          z-index は .sourcebar と同じ理由で --z-dropdown（O4）。 */
       position: relative;
       z-index: var(--z-dropdown);
@@ -254,7 +254,7 @@ export class RemoScreenViewer extends LitElement {
       align-items: center;
       gap: 0.5rem 1rem;
       padding: var(--s-3) var(--s-4);
-      border-radius: var(--r-card);
+      border-radius: var(--r-md);
       font-size: 0.875rem;
       color: var(--ink);
     }
