@@ -5,7 +5,7 @@ package molecules
 // 余白は --pad-card（22）: 題は上と左右、本文は左右と下（題の下の本文は上に --s-4）。題が無いときの本文は四方 --pad-card。
 // 題の見出しは h2。ページの h1 の直下に置くセクションに使う。title が空なら題の見出しは出さない。
 templ Card(title string) {
-	<section class="rounded-card card-edge bg-surface">
+	<section class="rounded-card card-edge bg-surface dark:soft-glass">
 		if title != "" {
 			<h2 class="px-(--pad-card) pt-(--pad-card) text-section font-semibold text-ink">{ title }</h2>
 			<div class="px-(--pad-card) pb-(--pad-card) pt-4">

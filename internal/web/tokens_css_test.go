@@ -298,13 +298,13 @@ func TestSpinnerKeepsSpinningUnderReducedMotion(t *testing.T) {
 	}
 }
 
-// C8: 暗幕（--scrim）は大きな面なので、ダークでも純黒にせず --bone（#050505）系にする（ライトは 0.4、ダークは 0.6）。
+// C8: 暗幕（--scrim）は大きな面なので、ダークでも純黒にせず、ライトは --ink（#050505）系 0.4、ダークはページの地 --page（#0e0e0e）系 0.6 にする。
 func TestScrimIsNeverPureBlack(t *testing.T) {
 	css := readAppCSS(t)
 	if got := strings.Count(css, "--scrim: rgb(5 5 5 / 0.4);"); got != 1 {
 		t.Errorf("light --scrim defined %d times, want 1", got)
 	}
-	if got := strings.Count(css, "--scrim: rgb(5 5 5 / 0.6);"); got != 2 {
+	if got := strings.Count(css, "--scrim: rgb(14 14 14 / 0.6);"); got != 2 {
 		t.Errorf("dark --scrim defined %d times, want 2 ([data-theme=\"dark\"] and prefers-color-scheme)", got)
 	}
 	if strings.Contains(css, "--scrim: rgb(0 0 0") {
@@ -713,6 +713,175 @@ func TestSentenceEmbeddedValuesAreWrapped(t *testing.T) {
 	for key := range plain {
 		if !used[key] {
 			t.Errorf("plain の表の %q は、もう文中に無い。表から外す", key)
+		}
+	}
+}
+
+// darkBlocks は app.css のダークの値を置く 2 か所（[data-theme="dark"] と prefers-color-scheme: dark の :root:not([data-theme="light"])）の本文。
+func darkBlocks(t *testing.T, css string) []string {
+	t.Helper()
+	var out []string
+	for _, head := range []string{"\n[data-theme=\"dark\"] {", "\n  :root:not([data-theme=\"light\"]) {"} {
+		start := strings.Index(css, head)
+		if start < 0 {
+			t.Fatalf("app.css lacks the dark block %q", strings.TrimSpace(head))
+		}
+		end := strings.Index(css[start:], "}")
+		out = append(out, css[start:start+end])
+	}
+	return out
+}
+
+// C8・C9・C13: ダークの値はガイドの最新版（地 --page #0e0e0e・--bone #141413・--surface #1c1c1a・--surface-sel と --accent-soft #2a2a2a・--row-hover #262624・
+// ソフトガラスと不透明の縁・ハイライトのトークン）。2 か所（data-theme と prefers-color-scheme）に同じ値を置く。ライトは変えない（--page は --bone と同じ）。
+func TestDarkTokensFollowTheGuide(t *testing.T) {
+	css := readAppCSS(t)
+	want := []string{
+		"--page: #0e0e0e;", "--bone: #141413;", "--surface: #1c1c1a;", "--surface-sel: #2a2a2a;", "--accent-soft: #2a2a2a;", "--row-hover: #262624;",
+		"--surface-border: rgb(255 255 255 / 0.08);", "--surface-highlight: rgb(255 255 255 / 0.04);",
+		"--surface-soft: rgb(20 20 18 / 0.55);", "--surface-soft-border: rgb(255 255 255 / 0.1);", "--surface-soft-highlight: rgb(255 255 255 / 0.05);",
+	}
+	for i, block := range darkBlocks(t, css) {
+		for _, w := range want {
+			if !strings.Contains(block, w) {
+				t.Errorf("dark block #%d lacks %q", i+1, w)
+			}
+		}
+		for _, old := range []string{"#050505", "#141414", "#1e1e21"} {
+			if strings.Contains(block, old) {
+				t.Errorf("dark block #%d still has the old value %s", i+1, old)
+			}
+		}
+	}
+	root := css[strings.Index(css, "\n:root {"):strings.Index(css, "\n[data-theme=\"dark\"] {")]
+	for _, w := range []string{"--bone: #f5f5f4;", "--page: var(--bone);", "--surface: #ffffff;", "--surface-sel: #ebebea;", "--row-hover: #f5f5f4;", "--accent-soft: #e7e7e5;"} {
+		if !strings.Contains(root, w) {
+			t.Errorf("light :root must keep %q (the light look does not change)", w)
+		}
+	}
+	for _, name := range []string{"--surface-border", "--surface-highlight", "--surface-soft", "--surface-soft-border", "--surface-soft-highlight"} {
+		if strings.Contains(root, name+":") {
+			t.Errorf("%s is dark-only; light :root must not define it", name)
+		}
+	}
+	if strings.Contains(css, "#000000") || regexp.MustCompile(`(?i)(?:#000|rgb\(0 0 0\))[;)\s]`).MatchString(strings.Join(darkBlocks(t, css), "")) {
+		t.Error("app.css must not use #000 for a surface or ground")
+	}
+}
+
+// C10・C13: ダークの面の三段（浮かぶガラス・ソフトガラス・不透明）は app.css の @utility 3 つに 1 か所ずつ定義し、値はガイドのとおり。
+// backdrop-filter 非対応は @supports not で不透明の --surface ＋ --surface-border ＋ --surface-highlight に落とす。
+func TestDarkSurfaceUtilitiesFollowTheGuide(t *testing.T) {
+	css := readAppCSS(t)
+	utility := func(name string) string {
+		t.Helper()
+		start := strings.Index(css, "@utility "+name+" {")
+		if start < 0 {
+			t.Fatalf("app.css lacks @utility %s", name)
+		}
+		end := strings.Index(css[start:], "\n}\n")
+		return css[start : start+end]
+	}
+	glass := utility("glass")
+	for _, w := range []string{
+		"background: rgba(20, 20, 18, 0.42);", "backdrop-filter: blur(28px) saturate(1.7);", "-webkit-backdrop-filter: blur(28px) saturate(1.7);",
+		"border: 1px solid rgba(255, 255, 255, 0.18);", "inset 0 1px 0 rgba(255, 255, 255, 0.28),", "0 12px 32px rgba(0, 0, 0, 0.35);",
+	} {
+		if !strings.Contains(glass, w) {
+			t.Errorf("@utility glass lacks %q", w)
+		}
+	}
+	soft := utility("soft-glass")
+	for _, w := range []string{
+		"background: var(--surface-soft);", "backdrop-filter: blur(20px) saturate(1.4);", "-webkit-backdrop-filter: blur(20px) saturate(1.4);",
+		"border: 1px solid var(--surface-soft-border);", "box-shadow: inset 0 1px 0 var(--surface-soft-highlight);",
+	} {
+		if !strings.Contains(soft, w) {
+			t.Errorf("@utility soft-glass lacks %q", w)
+		}
+	}
+	if strings.Contains(soft, "0 12px") {
+		t.Error("soft-glass has no drop shadow (only the floating glass does)")
+	}
+	opaque := utility("opaque-surface")
+	for _, w := range []string{"background: var(--surface);", "border: 1px solid var(--surface-border);", "box-shadow: inset 0 1px 0 var(--surface-highlight);"} {
+		if !strings.Contains(opaque, w) {
+			t.Errorf("@utility opaque-surface lacks %q", w)
+		}
+	}
+	for name, body := range map[string]string{"glass": glass, "soft-glass": soft} {
+		for _, w := range []string{"@supports not (backdrop-filter: blur(1px)) {", "background: var(--surface);", "border-color: var(--surface-border);", "box-shadow: inset 0 1px 0 var(--surface-highlight);"} {
+			if !strings.Contains(body[strings.Index(body, "@supports"):], w) {
+				t.Errorf("@utility %s: the @supports fallback lacks %q", name, w)
+			}
+		}
+	}
+	// dark: は data-theme="dark" の明示と、prefers-color-scheme: dark（data-theme="light" の明示を除く）の 2 か所に当てる。
+	if !strings.Contains(css, `&:where([data-theme="dark"], [data-theme="dark"] *)`) || !strings.Contains(css, `&:where(:root:not([data-theme="light"]) *)`) {
+		t.Error("@custom-variant dark must cover data-theme=dark and prefers-color-scheme: dark (unless data-theme=light)")
+	}
+}
+
+// blend は rgba(fg, α) を bg の上に重ねた合成後の #rrggbb（sRGB。CSS の合成と同じ）。
+func blend(t *testing.T, fg string, alpha float64, bg string) string {
+	t.Helper()
+	return mixHex(t, fg, bg, alpha)
+}
+
+// C13: ソフトガラス（--surface-soft rgba(20,20,18,.55)）の上の文字は、地の光のいちばん明るいところ（右上の光の中心 #212121）の上の合成後の背景で --ink 7:1・--mute 4.5:1 以上。
+// 実測（Chromium・ダーク）も同じ値: 光の中心 #212121 → 合成 #1a1a19 で --ink 17.4:1・--mute 5.1:1、インクの上 #0e0e0e → #111110 で 18.9:1・5.6:1。
+// 選択行 --surface-sel #2a2a2a の上の --mute-on-soft は 5.24:1。--ink は 7:1 を大きく超えるので、--mute 4.5:1 が効く条件。
+func TestSoftGlassKeepsInkAndMuteReadable(t *testing.T) {
+	css := readAppCSS(t)
+	block := `[data-theme="dark"]`
+	ink, mute := themeToken(t, css, block, "--ink"), themeToken(t, css, block, "--mute")
+	for _, tt := range []struct {
+		name, ground string
+		ink, mute    float64
+	}{
+		{"光の中心", "#212121", 17.4, 5.1},
+		{"インクの上", themeToken(t, css, block, "--page"), 18.8, 5.5},
+	} {
+		onSoft := blend(t, "#141412", 0.55, tt.ground)
+		if got := contrast(t, ink, onSoft); got < 7 || got < tt.ink {
+			t.Errorf("%s: ソフトガラス（%s）の上の --ink のコントラスト比 %.2f が 7:1（実測 %.1f）に届かない", tt.name, onSoft, got, tt.ink)
+		}
+		if got := contrast(t, mute, onSoft); got < 4.5 || got < tt.mute {
+			t.Errorf("%s: ソフトガラス（%s）の上の --mute のコントラスト比 %.2f が 4.5:1（実測 %.1f）に届かない", tt.name, onSoft, got, tt.mute)
+		}
+	}
+	muteOnSoft := mixHex(t, mute, ink, 0.85)
+	if got := contrast(t, muteOnSoft, themeToken(t, css, block, "--surface-sel")); got < 5.2 {
+		t.Errorf("--mute-on-soft (%s) on --surface-sel = %.2f, want >= 5.24", muteOnSoft, got)
+	}
+}
+
+// C9: ダークのページの地の 5 枚（光 2・フェード 2・粒）は、固定のコンテナ 1 つ（.page-glow）にまとめ、3 つの外枠（GUI・Dialog・Remote）が <body> の最初の子として置く。
+// コンテナは pointer-events: none で、z-index: -1 にしない。ライトには出さない（display: none）。値はガイドのとおり。
+func TestPageGlowIsPlacedInEveryLayout(t *testing.T) {
+	css := readAppCSS(t)
+	for _, w := range []string{
+		"top: -33%;", "right: -25%;", "width: 120vh;", "opacity: 0.18;", "rgba(245, 245, 244, 0.45), transparent 60%",
+		"bottom: -33%;", "left: -25%;", "width: 100vh;", "opacity: 0.1;", "rgba(245, 245, 244, 0.4), transparent 65%",
+		"filter: blur(64px);", "rgba(14, 14, 14, 0.85), transparent", "rgba(14, 14, 14, 0.9), transparent",
+		"baseFrequency='0.9'", "numOctaves='2'", "stitchTiles='stitch'", "mix-blend-mode: overlay;", "opacity: 0.13;", "background-size: 160px 160px;",
+		"position: fixed;", "pointer-events: none;", "background-color: var(--page);",
+	} {
+		if !strings.Contains(css, w) {
+			t.Errorf("app.css lacks %q (the dark page ground)", w)
+		}
+	}
+	glow := css[strings.Index(css, "  .page-glow {"):strings.Index(css, "  .page-glow > span {")]
+	if strings.Contains(glow, "z-index") || !strings.Contains(glow, "display: none;") {
+		t.Errorf(".page-glow must be hidden in light and must not use z-index (-1 hides it behind the body background):\n%s", glow)
+	}
+	src := readFile(t, "layout/gui.templ") + readFile(t, "layout/remote.templ")
+	if got := strings.Count(src, "@pageGlow()"); got != 3 {
+		t.Errorf("layout.GUI・Dialog・Remote must each place @pageGlow() (found %d, want 3)", got)
+	}
+	for _, file := range []string{"layout/gui.templ", "layout/remote.templ"} {
+		if strings.Contains(readFile(t, file), `class="min-h-screen bg-bone`) {
+			t.Errorf("%s: <body> must use bg-page", file)
 		}
 	}
 }
