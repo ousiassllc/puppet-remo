@@ -8,20 +8,24 @@
 @import "./fonts.generated.css";
 @source "../../../internal/web/**/*.templ";
 
-/* ---- 色（C1〜C5）----
+/* ---- 色（C1〜C5・C8〜C13）----
  * ライトを :root に、ダークを [data-theme="dark"] に定義する。<html data-theme="light|dark"> で明示的に切り替え、
  * 指定がなければ OS の設定（prefers-color-scheme）に従う（初期値）。ダークの値は 2 か所（下の 2 ブロック）に同じものを置く。
+ * ダークの地は --page #0e0e0e（光・フェード・粒をその上に重ねる。.page-glow）。面は三段: 浮かぶガラス（dark:glass）→ ソフトガラス（--surface-soft。dark:soft-glass）→
+ * 不透明（--surface #1c1c1a。文字がびっしり詰まった面だけ。dark:opaque-surface）。ライトは --page = --bone（光なし）・枠なしで変えない。
+ * --surface-border・--surface-highlight・--surface-soft*・--mute-on-row はダークだけに値を持つ（ライトは枠なしのまま）。
  * --scrim はガイドに値がない（モーダル背面の暗幕）。ガイドへの追加を提案するまでのこのプロダクトの暫定値。 */
 :root {
   color-scheme: light;
   --ink: #050505;
   --bone: #f5f5f4;
+  --page: var(--bone);
   --mute: #6b6b6e;
   --surface: #ffffff;
   /* 選択・ホバー・入れ子の面（ガイドの --surface-sel）。ページ --bone → カード --surface → この面と、地より一段上げて分ける（枠線は使わない）。 */
   --surface-sel: #ebebea;
   /* 表の行の hover 専用の面（#283）。ライトは --bone と同じ #f5f5f4。--surface-sel（#ebebea）だと、行の中の中立チップ（--accent-soft #e7e7e5）の地とほぼ同じ色になって輪郭が溶ける
-   * （チップ地との差: --surface-sel は 1.04 倍、これは 1.14 倍）。ダークは --surface-sel と同じ。--surface-sel は面・入れ子の行・アラートの地としてそのまま使う。 */
+   * （チップ地との差: --surface-sel は 1.04 倍、これは 1.14 倍）。ダークはガイドの #262624（--surface #1c1c1a → 行 hover #262624 → 選択 #2a2a2a の 3 段）。--surface-sel は面・入れ子の行・アラートの地としてそのまま使う。 */
   --row-hover: #f5f5f4;
   --border: #e7e7e5;
   --accent: #050505;
@@ -35,11 +39,14 @@
   --select-arrow: var(--select-arrow-light);
   --ring: color-mix(in srgb, var(--focus) 40%, transparent);
   /* --accent-soft 地（タスクのカードの hover。sm 未満）の上の補助文字（ガイドの式。--mute だけでは AA に届かない: --accent-soft 上でライト 4.29・ダーク 4.22）。
-   * この式の文字は --accent-soft 上でライト 5.39・ダーク 5.24。テーマ別の --mute・--ink から導く。表の行の hover（--row-hover）の上は --mute のままで AA に届く（ライト 4.87・ダーク 4.89。#283）。 */
+   * この式の文字は --accent-soft 上でライト 5.39・ダーク 5.24。テーマ別の --mute・--ink から導く。 */
   --mute-on-soft: color-mix(in srgb, var(--mute) 85%, var(--ink));
+  /* 表の行の hover（--row-hover）の上の補助文字（C12。text-mute-on-row）。ライトは --mute のままで AA に届く（4.87。#283）ので変えない。
+   * ダークは行 hover が #262624 になり、--mute #8b8b8e は 4.46:1 で AA 4.5 に届かないので、--mute-on-soft（--row-hover 上 5.5 台）にする。 */
+  --mute-on-row: var(--mute);
   /* ごく薄い線（ガイドの --line-soft。--accent の 6%: ライトは ink、ダークは bone）。表の行の区切りと、浮かぶ面（モーダル・ドロップダウン・トースト）の 1px の枠。 */
   --line-soft: color-mix(in srgb, var(--accent) 6%, transparent);
-  /* カードの外枠の太さ。ライトもダークも枠なし（面の色の差 --bone → --surface で分ける）。--line-soft の 1px は浮く面（モーダル・メニューなど）だけに残す。 */
+  /* カードの外枠の太さ（ライト。枠なし）。ダークの縁は dark:soft-glass・dark:opaque-surface が 1px で持つ。--line-soft の 1px は浮く面（モーダル・メニューなど）だけに残す。 */
   --card-edge-w: 0px;
   --shadow-modal-color: rgb(0 0 0 / 0.06);
 }
@@ -48,11 +55,17 @@
   color-scheme: dark;
   --mute: #8b8b8e;
   --ink: #ffffff;
-  --bone: #050505;
-  --surface: #141414;
-  --surface-sel: #1e1e21;
-  --row-hover: #1e1e21;
-  --card-edge-w: 0px;
+  --page: #0e0e0e;
+  --bone: #141413;
+  --surface: #1c1c1a;
+  --surface-sel: #2a2a2a;
+  --row-hover: #262624;
+  --mute-on-row: var(--mute-on-soft);
+  --surface-border: rgb(255 255 255 / 0.08);
+  --surface-highlight: rgb(255 255 255 / 0.04);
+  --surface-soft: rgb(20 20 18 / 0.55);
+  --surface-soft-border: rgb(255 255 255 / 0.1);
+  --surface-soft-highlight: rgb(255 255 255 / 0.05);
   --border: #2a2a2a;
   --accent: #f5f5f4;
   --accent-soft: #2a2a2a;
@@ -61,7 +74,7 @@
   --warning: #c4b87a;
   --danger: #c49a9a;
   --info: #9aabbc;
-  --scrim: rgb(5 5 5 / 0.6);
+  --scrim: rgb(14 14 14 / 0.6);
   --select-arrow: var(--select-arrow-dark);
   --shadow-modal-color: rgb(0 0 0 / 0.4);
 }
@@ -71,11 +84,17 @@
     color-scheme: dark;
     --mute: #8b8b8e;
     --ink: #ffffff;
-    --bone: #050505;
-    --surface: #141414;
-    --surface-sel: #1e1e21;
-    --row-hover: #1e1e21;
-    --card-edge-w: 0px;
+    --page: #0e0e0e;
+    --bone: #141413;
+    --surface: #1c1c1a;
+    --surface-sel: #2a2a2a;
+    --row-hover: #262624;
+    --mute-on-row: var(--mute-on-soft);
+    --surface-border: rgb(255 255 255 / 0.08);
+    --surface-highlight: rgb(255 255 255 / 0.04);
+    --surface-soft: rgb(20 20 18 / 0.55);
+    --surface-soft-border: rgb(255 255 255 / 0.1);
+    --surface-soft-highlight: rgb(255 255 255 / 0.05);
     --border: #2a2a2a;
     --accent: #f5f5f4;
     --accent-soft: #2a2a2a;
@@ -84,10 +103,67 @@
     --warning: #c4b87a;
     --danger: #c49a9a;
     --info: #9aabbc;
-    --scrim: rgb(5 5 5 / 0.6);
+    --scrim: rgb(14 14 14 / 0.6);
     --select-arrow: var(--select-arrow-dark);
     --shadow-modal-color: rgb(0 0 0 / 0.4);
   }
+}
+
+/* ダークだけに当てる variant（dark:）。<html data-theme="dark"> の明示が先で、無ければ prefers-color-scheme: dark（data-theme="light" の明示は除く）。
+ * トークンの 2 ブロックと同じ決め方。ダークだけの面（dark:glass・dark:soft-glass・dark:opaque-surface）と、地の光（.page-glow）の表示に使う。 */
+@custom-variant dark {
+  &:where([data-theme="dark"], [data-theme="dark"] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not([data-theme="light"]) *) {
+      @slot;
+    }
+  }
+}
+
+/* ---- ダークの面の三段（C10・C13）----
+ * ダークの面は 3 つのクラスのどれかで作る（ここ 1 か所に定義する。値はガイド brand-guide の「ガラス」「ソフトガラスと不透明」）。ライトは変えないので、必ず dark: を付けて使う
+ * （class="… bg-surface dark:soft-glass"。ライトの地・枠は従来のクラスが持ち、dark: の variant はそのあとに出力されるので、ダークでは地・枠・影を上書きする）。
+ *   glass         浮かぶガラス（ナビ・上のバー・モーダル・トースト）。塗り .42・blur 28・saturate 1.7・縁 .18・上辺のハイライト .28・落ち影。
+ *   soft-glass    ソフトガラス（一覧・カード・パネル）。--surface-soft（.55）・blur 20・saturate 1.4・縁 --surface-soft-border・ハイライト --surface-soft-highlight・落ち影なし。
+ *   opaque-surface 不透明（文字がびっしり詰まった面だけ: 長い表・全文表示）。--surface #1c1c1a・縁 --surface-border・ハイライト --surface-highlight。
+ * backdrop-filter が使えない環境は @supports not で不透明の --surface に縁とハイライトを付けた形へ落とす（ガラスの落ち影も外す）。行（tr）には縁を付けない。
+ * ソフトガラス上の文字（光の中心 #212121 に .55 を重ねた #1a1a19 の上）は --ink 17.4:1・--mute 5.13:1（ガイドの実測と同じ。tokens_css_test.go が計算で検査する）。 */
+@utility glass {
+  background: rgba(20, 20, 18, 0.42);
+  -webkit-backdrop-filter: blur(28px) saturate(1.7);
+  backdrop-filter: blur(28px) saturate(1.7);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 12px 32px rgba(0, 0, 0, 0.35);
+  @supports not (backdrop-filter: blur(1px)) {
+    background: var(--surface);
+    border-color: var(--surface-border);
+    box-shadow: inset 0 1px 0 var(--surface-highlight);
+  }
+}
+
+@utility soft-glass {
+  background: var(--surface-soft);
+  -webkit-backdrop-filter: blur(20px) saturate(1.4);
+  backdrop-filter: blur(20px) saturate(1.4);
+  /* border のショートハンドにしない: border-style まで solid に上書きして、空状態の破線（border-dashed。S4）がダークで実線になる。線種は呼び出し側（preflight の solid・.card-edge・border-dashed）に任せる。 */
+  border-width: 1px;
+  border-color: var(--surface-soft-border);
+  box-shadow: inset 0 1px 0 var(--surface-soft-highlight);
+  @supports not (backdrop-filter: blur(1px)) {
+    background: var(--surface);
+    border-color: var(--surface-border);
+    box-shadow: inset 0 1px 0 var(--surface-highlight);
+  }
+}
+
+@utility opaque-surface {
+  background: var(--surface);
+  border: 1px solid var(--surface-border);
+  box-shadow: inset 0 1px 0 var(--surface-highlight);
 }
 
 /* Tailwind 既定のパレットは消し、トークンだけを使えるようにする（bg-bone・text-ink・border-border・border-danger-line・bg-danger-wash など）。 */
@@ -100,10 +176,17 @@
 @theme inline {
   --color-ink: var(--ink);
   --color-bone: var(--bone);
+  --color-page: var(--page);
   --color-mute: var(--mute);
   --color-mute-on-soft: var(--mute-on-soft);
+  --color-mute-on-row: var(--mute-on-row);
   --color-surface: var(--surface);
   --color-surface-sel: var(--surface-sel);
+  --color-surface-border: var(--surface-border);
+  --color-surface-highlight: var(--surface-highlight);
+  --color-surface-soft: var(--surface-soft);
+  --color-surface-soft-border: var(--surface-soft-border);
+  --color-surface-soft-highlight: var(--surface-soft-highlight);
   --color-line-soft: var(--line-soft);
   --color-border: var(--border);
   --color-accent: var(--accent);
@@ -349,7 +432,7 @@
   }
 
   body {
-    background-color: var(--bone);
+    background-color: var(--page);
     color: var(--ink);
     font-size: var(--text-sm);
     line-height: var(--text-sm--line-height);
@@ -432,8 +515,77 @@
 }
 
 @layer components {
-  /* カードの外枠（面の分け方。ガイド「面と枠」）: ライトもダークも枠なし（ページ --bone → カード --surface の色の差だけで分ける。ダークは #050505 → #141414）。
-   * （太さは --card-edge-w。全テーマで 0）。forced-colors では色の差が消えるので、両テーマとも CanvasText の 1px で区切る。 */
+  /* ダークのページの地（C9。ガイド「ダーク背景（ページの地）」）: 地は <body> の --page #0e0e0e で、その上にこのコンテナ（layout の pageGlow。<body> の最初の子）が
+   * 右上の光・左下の光・上下のフェード・粒の 5 枚を重ねる。動きなし・pointer-events: none・内容より下。z-index: -1 にしない（body の背景の裏に隠れない）ので、
+   * 位置を持たない内容が手前に描かれないよう、外枠（layout の最初の div。承認ダイアログは main）が relative で内容をこの上に重ねる。ライトには光がなく display: none（地は --bone と同じ --page）。
+   * 粒の mix-blend-mode: overlay は、このコンテナ（position: fixed が作る重ね合わせの文脈）の中の下地と混ざる。コンテナに --page の地が無いと、下地は透明で、粒が白のまま乗って地がグレーに浮く（390 幅でも 1280 でも約 #191919）ので、地の色はコンテナ自身が持つ（粒は overlay のまま）。
+   * 光を隠さないよう、画面全体を不透明の面で埋めない（面は dark:glass・dark:soft-glass の透ける面で、カード同士のすき間とページの端に光が見える）。 */
+  .page-glow {
+    display: none;
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    background-color: var(--page);
+  }
+  [data-theme="dark"] .page-glow {
+    display: block;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .page-glow {
+      display: block;
+    }
+  }
+  .page-glow > span {
+    position: absolute;
+    display: block;
+  }
+  .page-glow-tr {
+    top: -33%;
+    right: -25%;
+    width: 120vh;
+    height: 120vh;
+    border-radius: var(--r-full);
+    filter: blur(64px);
+    opacity: 0.18;
+    background: radial-gradient(circle at center, rgba(245, 245, 244, 0.45), transparent 60%);
+  }
+  .page-glow-bl {
+    bottom: -33%;
+    left: -25%;
+    width: 100vh;
+    height: 100vh;
+    border-radius: var(--r-full);
+    filter: blur(64px);
+    opacity: 0.1;
+    background: radial-gradient(circle at center, rgba(245, 245, 244, 0.4), transparent 65%);
+  }
+  .page-glow-fade-top {
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 40px;
+    background: linear-gradient(to bottom, rgba(14, 14, 14, 0.85), transparent);
+  }
+  .page-glow-fade-bottom {
+    bottom: 0;
+    left: 0;
+    right: 0;
+    height: 48px;
+    background: linear-gradient(to top, rgba(14, 14, 14, 0.9), transparent);
+  }
+  /* 粒: feTurbulence（fractalNoise・baseFrequency 0.9・numOctaves 2・stitchTiles stitch）を feColorMatrix で白・アルファ 0.7 倍にした 160px のタイル（CSP の img-src data:）。 */
+  .page-glow-grain {
+    inset: 0;
+    mix-blend-mode: overlay;
+    opacity: 0.13;
+    background-size: 160px 160px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.7 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  }
+
+  /* カードの外枠（面の分け方。ガイド「面と枠」）: ライトは枠なし（ページ --bone → カード --surface の色の差だけで分ける。太さは --card-edge-w = 0）。
+   * ダークは枠なしの一色を使わない: カード・パネルは dark:soft-glass、長い表・全文表示は dark:opaque-surface が、縁とハイライトを 1px で持つ（border のショートハンドが、ここの border を上書きする）。
+   * forced-colors では色の差が消えるので、両テーマとも CanvasText の 1px で区切る。 */
   .card-edge {
     border: var(--card-edge-w) solid var(--line-soft);
   }

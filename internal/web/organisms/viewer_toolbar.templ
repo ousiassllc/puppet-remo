@@ -24,7 +24,7 @@ func sliderAttrs(out, min, max string) atoms.Attrs {
 templ ViewerToolbar(v view.ViewerToolbar) {
 	<form
 		id="viewer-toolbar"
-		class="flex flex-wrap items-start gap-4 rounded-card card-edge bg-surface p-(--pad-card-sm)"
+		class="flex flex-wrap items-start gap-4 rounded-card card-edge bg-surface p-(--pad-card-sm) dark:soft-glass"
 		novalidate
 		hx-post="/viewer/settings"
 		hx-trigger="change"
