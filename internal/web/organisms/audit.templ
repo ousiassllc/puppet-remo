@@ -89,7 +89,7 @@ templ AuditList(v view.AuditList) {
 				}
 			}
 		} else {
-			<div class="overflow-x-auto rounded-card card-edge bg-surface dark:opaque-surface">
+			<div class="overflow-x-auto rounded-card card-edge bg-surface dark:opaque-surface" { atoms.ScrollRegion("監査ログ")... }>
 				<table class="min-w-full divide-y divide-line-soft text-sm">
 					<thead class="text-left text-desc text-mute">
 						<tr>

@@ -23,6 +23,10 @@ func TestDarkSurfaceTiersAreAppliedToTheRightParts(t *testing.T) {
 		// ソフトガラス
 		{"molecules/card.templ", "<section class=", "dark:soft-glass"},
 		{"molecules/empty_state.templ", "border-dashed", "dark:soft-glass"},
+		{"organisms/tasks.templ", "data-task-card=", "dark:hover:bg-(--row-hover)"}, // 表の行と同じホバー色（選択の --accent-soft と同じにしない）
+		// ダークの入れ子の面（--surface-sel）と、その上の補助文字（C8・C12）
+		{"organisms/update_panel.templ", `data-update="latest"`, "dark:bg-surface-sel"},
+		{"organisms/update_panel.templ", "{ v.Latest.PublishedAt }", "dark:text-mute-on-soft"},
 		{"organisms/app_list.templ", "<article", "dark:soft-glass"},
 		{"organisms/clients.templ", "<article", "dark:soft-glass"},
 		{"organisms/requests.templ", "<article", "dark:soft-glass"},

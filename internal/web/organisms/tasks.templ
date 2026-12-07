@@ -87,7 +87,7 @@ templ TaskList(v view.TaskList) {
 					@taskCard(r)
 				}
 			</ul>
-			<div class="hidden overflow-x-auto rounded-card card-edge bg-surface sm:block dark:opaque-surface">
+			<div class="hidden overflow-x-auto rounded-card card-edge bg-surface sm:block dark:opaque-surface" { atoms.ScrollRegion("タスク一覧")... }>
 				<table class="min-w-full divide-y divide-line-soft text-sm">
 					<thead class="text-left text-desc text-mute">
 						<tr>
@@ -137,9 +137,9 @@ templ TaskList(v view.TaskList) {
 // 3 段目 = ミュートの 1 行（タスク ID のリンク・依頼元・ステップ・所要時間。依頼元だけが縮んで「…」になり、他は折り返さない）。
 // カード全体が 1 つのリンク: タスク ID のリンクの ::after がカードを覆い（after:absolute after:inset-0）、押すと詳細へ移る。キーボードはこのリンクに止まり、
 // フォーカスリングはカードの外周に出る（app.css の .task-card）。余白は内側 --pad-card-sm（16）・段の間 8・カードの間 8（ul の space-y-2）。
-// ホバーで --accent-soft 地になるので、ミュートの文字は group-hover で --mute-on-soft にする（C6）。
+// ホバーでライトは --accent-soft 地・ダークは表の行と同じ --row-hover 地になるので、ミュートの文字は group-hover で --mute-on-soft にする（C6・C8）。
 templ taskCard(r view.TaskRow) {
-	<li class="task-card group relative cursor-pointer space-y-2 rounded-card card-edge bg-surface p-(--pad-card-sm) hover:bg-accent-soft dark:soft-glass dark:hover:bg-accent-soft" data-task-card={ r.DetailURL } data-status={ r.Code }>
+	<li class="task-card group relative cursor-pointer space-y-2 rounded-card card-edge bg-surface p-(--pad-card-sm) hover:bg-accent-soft dark:soft-glass dark:hover:bg-(--row-hover)" data-task-card={ r.DetailURL } data-status={ r.Code }>
 		<div class="flex items-center justify-between gap-2">
 			<span class="whitespace-nowrap font-mono text-sm text-ink">{ r.Created }</span>
 			<span class="shrink-0 whitespace-nowrap">

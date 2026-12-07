@@ -237,7 +237,7 @@ func TestTaskListRendersCardsBelowSmAndTableFromSm(t *testing.T) {
 	}}))
 	has(t, out,
 		// カードの束は sm 以上で隠し、表は sm 未満で隠す（640px 以上の表示は表のまま）。
-		`<ul class="space-y-2 sm:hidden" data-task-cards>`, `<div class="hidden overflow-x-auto rounded-card card-edge bg-surface sm:block dark:opaque-surface">`, `data-task-row="/tasks/t1"`,
+		`<ul class="space-y-2 sm:hidden" data-task-cards>`, `<div class="hidden overflow-x-auto rounded-card card-edge bg-surface sm:block dark:opaque-surface"`, `aria-label="タスク一覧"`, `data-task-row="/tasks/t1"`,
 		`data-task-card="/tasks/t1"`, `p-(--pad-card-sm)`, `space-y-2 rounded-card card-edge bg-surface`,
 		// 1 段目: 日時（Mono）と状態のピル。2 段目: 指示（2 行まで）。3 段目: ミュートの小さい 1 行。
 		`<span class="whitespace-nowrap font-mono text-sm text-ink">2026-11-01 08:00</span>`, "実行中",
@@ -945,7 +945,7 @@ func TestAppLogFilterChips(t *testing.T) {
 // S2: カード状の枠の padding は 16（小さいカード）。入れ子のパネルは --bone 地（枠線なし）。
 func TestCardPaddingsFollowScale(t *testing.T) {
 	update := webtest.Render(t, organisms.UpdatePanel(view.UpdatePanel{Updatable: true, Latest: &view.UpdateLatest{Version: "v1.2.3", Verified: true}}))
-	has(t, update, `class="space-y-2 rounded-md bg-bone p-4" data-update="latest"`)
+	has(t, update, `class="space-y-2 rounded-md bg-bone p-4 dark:bg-surface-sel" data-update="latest"`)
 	// カード内のまとまり同士は 24（--gap-card-section。space-y-6）。
 	has(t, update, `class="px-(--pad-card) pb-(--pad-card) pt-4"><div class="space-y-6">`)
 	hasNot(t, update, `class="space-y-4 p-6"`, `<div class="space-y-4">`)
@@ -1054,6 +1054,8 @@ func TestItemNameHeadingsAreH3Base16(t *testing.T) {
 func TestScrollRegionsAreFocusableAndNamed(t *testing.T) {
 	rows := []view.LogRow{{Time: "t", Level: "INFO"}}
 	tests := []struct{ name, out, label string }{
+		{"監査ログの一覧", webtest.Render(t, organisms.AuditList(view.AuditList{Rows: []view.AuditRow{{ID: 1, DetailURL: "/audit/1"}}})), "監査ログ"},
+		{"タスク一覧", webtest.Render(t, organisms.TaskList(view.TaskList{Rows: []view.TaskRow{{DetailURL: "/tasks/t1", Code: "running"}}})), "タスク一覧"},
 		{"アプリログ", webtest.Render(t, organisms.AppLog(view.AppLog{Filter: "all", Page: 1, Rows: rows})), "アプリログ"},
 		{"承認の詳細", webtest.Render(t, organisms.ApprovalDialog(view.ApprovalDialog{ID: "a1", Kind: "safety_check", Detail: "d"})), "承認内容の詳細"},
 		{"監査の引数", webtest.Render(t, organisms.AuditDetail(view.AuditDetail{Event: "click", Args: []view.AuditArg{{Key: "k", Value: "v"}}})), "引数"},

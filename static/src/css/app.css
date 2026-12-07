@@ -149,7 +149,9 @@
   background: var(--surface-soft);
   -webkit-backdrop-filter: blur(20px) saturate(1.4);
   backdrop-filter: blur(20px) saturate(1.4);
-  border: 1px solid var(--surface-soft-border);
+  /* border のショートハンドにしない: border-style まで solid に上書きして、空状態の破線（border-dashed。S4）がダークで実線になる。線種は呼び出し側（preflight の solid・.card-edge・border-dashed）に任せる。 */
+  border-width: 1px;
+  border-color: var(--surface-soft-border);
   box-shadow: inset 0 1px 0 var(--surface-soft-highlight);
   @supports not (backdrop-filter: blur(1px)) {
     background: var(--surface);
