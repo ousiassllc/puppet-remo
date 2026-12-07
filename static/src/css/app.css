@@ -518,6 +518,7 @@
   /* ダークのページの地（C9。ガイド「ダーク背景（ページの地）」）: 地は <body> の --page #0e0e0e で、その上にこのコンテナ（layout の pageGlow。<body> の最初の子）が
    * 右上の光・左下の光・上下のフェード・粒の 5 枚を重ねる。動きなし・pointer-events: none・内容より下。z-index: -1 にしない（body の背景の裏に隠れない）ので、
    * 位置を持たない内容が手前に描かれないよう、外枠（layout の最初の div。承認ダイアログは main）が relative で内容をこの上に重ねる。ライトには光がなく display: none（地は --bone と同じ --page）。
+   * 粒の mix-blend-mode: overlay は、このコンテナ（position: fixed が作る重ね合わせの文脈）の中の下地と混ざる。コンテナに --page の地が無いと、下地は透明で、粒が白のまま乗って地がグレーに浮く（390 幅でも 1280 でも約 #191919）ので、地の色はコンテナ自身が持つ（粒は overlay のまま）。
    * 光を隠さないよう、画面全体を不透明の面で埋めない（面は dark:glass・dark:soft-glass の透ける面で、カード同士のすき間とページの端に光が見える）。 */
   .page-glow {
     display: none;
@@ -525,6 +526,7 @@
     inset: 0;
     overflow: hidden;
     pointer-events: none;
+    background-color: var(--page);
   }
   [data-theme="dark"] .page-glow {
     display: block;

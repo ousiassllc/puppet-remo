@@ -879,6 +879,10 @@ func TestPageGlowIsPlacedInEveryLayout(t *testing.T) {
 	if strings.Contains(glow, "z-index") || !strings.Contains(glow, "display: none;") {
 		t.Errorf(".page-glow must be hidden in light and must not use z-index (-1 hides it behind the body background):\n%s", glow)
 	}
+	// 粒の overlay はコンテナの中の下地と混ざる。コンテナ自身に --page の地が無いと白のまま乗り、光の当たらない所が #191919 前後に浮く（body の地は文脈の外で効かない）。
+	if !strings.Contains(glow, "background-color: var(--page);") {
+		t.Errorf(".page-glow must carry the --page ground itself so the grain's overlay blends with #0e0e0e, not with transparent:\n%s", glow)
+	}
 	src := readFile(t, "layout/gui.templ") + readFile(t, "layout/remote.templ")
 	if got := strings.Count(src, "@pageGlow()"); got != 3 {
 		t.Errorf("layout.GUI・Dialog・Remote must each place @pageGlow() (found %d, want 3)", got)
