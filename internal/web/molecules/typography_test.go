@@ -74,7 +74,7 @@ func TestCardFollowsTheGuide(t *testing.T) {
 	if strings.Contains(title.Class, "border") {
 		t.Errorf("card title must have no separator line: %q", title.Class)
 	}
-	for _, want := range []string{`class="rounded-card card-edge bg-surface"`, `class="px-(--pad-card) pb-(--pad-card) pt-4"`} {
+	for _, want := range []string{`class="rounded-card card-edge bg-surface dark:soft-glass"`, `class="px-(--pad-card) pb-(--pad-card) pt-4"`} {
 		if !strings.Contains(card, want) {
 			t.Errorf("card lacks %q:\n%s", want, card)
 		}

@@ -2,7 +2,6 @@ package pages
 
 import (
 	"github.com/ousiassllc/puppet-remo/internal/web/layout"
-	"github.com/ousiassllc/puppet-remo/internal/web/molecules"
 	"github.com/ousiassllc/puppet-remo/internal/web/view"
 )
 
@@ -14,9 +13,9 @@ templ licensesBody(v view.Licenses) {
 		<p class="text-sm text-ink">
 			このアプリが同梱するフォント・アイコン・ライブラリのライセンスの全文です。同じ内容は、インストール先の <code>THIRD_PARTY_NOTICES.txt</code> にもあります。
 		</p>
-		@molecules.Card("") {
+		<div class="rounded-card card-edge bg-surface p-(--pad-card) dark:opaque-surface">
 			<pre class="whitespace-pre-wrap break-words font-mono text-sm text-ink" data-licenses-text>{ v.Text }</pre>
-		}
+		</div>
 		<p class="text-sm text-ink"><a href="/settings" class="link" hx-boost="true" hx-target="#main" hx-target-error="#main" hx-swap="innerHTML">設定に戻る</a></p>
 	</div>
 }

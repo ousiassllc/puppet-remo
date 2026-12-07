@@ -1,6 +1,7 @@
 package web_test
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"regexp"
@@ -51,9 +52,25 @@ func themeToken(t *testing.T, css, block, name string) string {
 	return strings.ToLower(m[1])
 }
 
-// #283・C6: 行の hover は専用トークン --row-hover（ライトは --bone と同じ #f5f5f4、ダークは --surface-sel）。
+// mixHex は #rrggbb 同士の srgb の混色（color-mix(in srgb, a pct%, b)）。
+func mixHex(t *testing.T, a, b string, pct float64) string {
+	t.Helper()
+	ch := func(hex string, i int) float64 {
+		v, err := strconv.ParseUint(hex[1+2*i:3+2*i], 16, 8)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return float64(v)
+	}
+	return fmt.Sprintf("#%02x%02x%02x",
+		int(math.Round(ch(a, 0)*pct+ch(b, 0)*(1-pct))),
+		int(math.Round(ch(a, 1)*pct+ch(b, 1)*(1-pct))),
+		int(math.Round(ch(a, 2)*pct+ch(b, 2)*(1-pct))))
+}
+
+// #283・C6・C12: 行の hover は専用トークン --row-hover（ライトは --bone と同じ #f5f5f4、ダークはガイドの #262624。--surface #1c1c1a → 行 hover #262624 → 選択 #2a2a2a の 3 段）。
 // 中立チップの地（--accent-soft）は --surface-sel（ライト）とほぼ同じ色で、hover の行の中で輪郭が溶けたため、行 hover は --surface-sel を使わない。
-// 行の中の --mute は --row-hover の上で AA 4.5:1 を超える（ライト 4.87・ダーク 4.89）ので、行の中で --mute-on-soft へ切り替えなくてよい。
+// 行の中の補助文字は --mute-on-row: ライトは --mute のまま（--row-hover 上 4.87 で AA 4.5 を超える）、ダークは --mute #8b8b8e が #262624 の上で 4.46 と AA に届かないので --mute-on-soft にする。
 func TestRowHoverToken(t *testing.T) {
 	css := readAppCSS(t)
 	for _, th := range []struct {
@@ -61,7 +78,7 @@ func TestRowHoverToken(t *testing.T) {
 		hover       string
 	}{
 		{"light", ":root", "#f5f5f4"},
-		{"dark", `[data-theme="dark"]`, themeToken(t, css, `[data-theme="dark"]`, "--surface-sel")},
+		{"dark", `[data-theme="dark"]`, "#262624"},
 	} {
 		hover := themeToken(t, css, th.block, "--row-hover")
 		if hover != th.hover {
@@ -73,8 +90,16 @@ func TestRowHoverToken(t *testing.T) {
 			}
 		}
 		mute := themeToken(t, css, th.block, "--mute")
-		if got := contrast(t, mute, hover); got < 4.5 {
-			t.Errorf("%s: --mute (%s) の --row-hover (%s) 上のコントラスト比 %.2f が AA 4.5 に届かない", th.name, mute, hover, got)
+		onRow := mute
+		if th.name == "dark" {
+			// ダークは --mute が AA 未満になるので --mute-on-row = --mute-on-soft（--mute 85% + --ink）。
+			if got := contrast(t, mute, hover); got >= 4.5 {
+				t.Errorf("dark: --mute (%s) は --row-hover (%s) 上で %.2f と AA に届くので、--mute-on-row を --mute-on-soft に切り替える理由がない", mute, hover, got)
+			}
+			onRow = mixHex(t, mute, themeToken(t, css, th.block, "--ink"), 0.85)
+		}
+		if got := contrast(t, onRow, hover); got < 4.5 {
+			t.Errorf("%s: 行 hover 上の補助文字 (%s) の --row-hover (%s) 上のコントラスト比 %.2f が AA 4.5 に届かない", th.name, onRow, hover, got)
 		}
 		// 中立チップ（--accent-soft の地）が行 hover の地に溶けない: ライトは --surface-sel より離す。
 		chip := themeToken(t, css, th.block, "--accent-soft")
@@ -83,15 +108,23 @@ func TestRowHoverToken(t *testing.T) {
 			t.Errorf("light: チップ地 %s と --row-hover %s の差が --surface-sel %s 以下（輪郭が溶ける）", chip, hover, surfaceSel)
 		}
 	}
+	// --mute-on-row: ライトは --mute、ダークは --mute-on-soft（ダークの値は 2 か所）。
+	if got := strings.Count(css, "--mute-on-row: var(--mute-on-soft);"); got != 2 {
+		t.Errorf("dark --mute-on-row: var(--mute-on-soft) defined %d times, want 2 ([data-theme=\"dark\"] and prefers-color-scheme)", got)
+	}
+	if !strings.Contains(css, "  --mute-on-row: var(--mute);\n") {
+		t.Error("light --mute-on-row must stay var(--mute) (the light look does not change)")
+	}
 	// prefers-color-scheme のダークも同じ値（ダークの値は 2 か所に置く）。
-	if got := strings.Count(css, "--row-hover: #1e1e21;"); got != 2 {
-		t.Errorf("dark --row-hover: #1e1e21 defined %d times, want 2 ([data-theme=\"dark\"] and prefers-color-scheme)", got)
+	if got := strings.Count(css, "--row-hover: #262624;"); got != 2 {
+		t.Errorf("dark --row-hover: #262624 defined %d times, want 2 ([data-theme=\"dark\"] and prefers-color-scheme)", got)
 	}
 }
 
-// #283: 行の hover の地は --row-hover で、行の中の text-mute は切り替えない（group-hover:text-mute-on-soft を持たない）。
+// #283・C12: 行の hover の地は --row-hover で、行の中の補助文字は text-mute-on-row（ダークで --mute-on-soft）にする。group-hover での切り替えは持たない。
 // 行は group も持たない。--accent-soft 地で hover するタスクのカード（sm 未満。taskCard）だけが、--mute-on-soft に切り替える。
-func TestMuteTextInHoverRowsStaysMute(t *testing.T) {
+func TestMuteTextInHoverRowsUsesMuteOnRow(t *testing.T) {
+	plainMute := regexp.MustCompile(`\btext-mute(?:[^-\w]|$)`)
 	const switched = "group-hover:text-mute-on-soft"
 	rowOpen := regexp.MustCompile(`<tr class="([^"]*\bhover:bg-\(--row-hover\)[^"]*)"`)
 	rows := 0
@@ -102,6 +135,12 @@ func TestMuteTextInHoverRowsStaysMute(t *testing.T) {
 		src := readFile(t, file)
 		for _, loc := range rowOpen.FindAllStringSubmatchIndex(src, -1) {
 			rows++
+			// 行（開きタグから </tr> まで）の中の補助文字は text-mute でなく text-mute-on-row（ダークの --row-hover #262624 上で --mute は 4.46:1 で AA 未満。C12）。
+			if end := strings.Index(src[loc[0]:], "</tr>"); end >= 0 {
+				if m := plainMute.FindStringIndex(src[loc[0] : loc[0]+end]); m != nil {
+					t.Errorf("%s:%d: hover の行の中に text-mute が残っている（text-mute-on-row にする）", file, strings.Count(src[:loc[0]+m[0]], "\n")+1)
+				}
+			}
 			if regexp.MustCompile(`(^|\s)group(\s|$)`).MatchString(src[loc[2]:loc[3]]) {
 				t.Errorf("%s:%d: 行に group が残っている（group-hover の切り替えは外した）", file, strings.Count(src[:loc[0]], "\n")+1)
 			}

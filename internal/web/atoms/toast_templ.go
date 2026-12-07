@@ -10,7 +10,7 @@ import templruntime "github.com/a-h/templ/runtime"
 
 import "github.com/ousiassllc/puppet-remo/internal/web/view"
 
-// Toast は完了の短い通知 1 件（ピル・高さ 40・インク地にボーン字・1 行の短文）。自動で消える（3 秒。app.ts が取り除く）。
+// Toast は完了の短い通知 1 件（ピル・高さ 40・1 行の短文。ライトはインク地にボーン字、ダークはガラス面（dark:glass）に text-ink の字。#293）。自動で消える（3 秒。app.ts が取り除く）。
 // 高さは --toast-h（O3）に固定し、文が長くても折り返さず 1 行で、はみ出しは省略記号にする（文言は呼び出し側の自由文）。
 // エラー・フォーム検証・確認・破壊的操作には使わない（インラインアラート atoms.Alert・確認モーダル molecules.Modal）。
 func Toast(t view.Toast) templ.Component {
@@ -34,14 +34,14 @@ func Toast(t view.Toast) templ.Component {
 			templ_7745c5c3_Var1 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<div class=\"motion-rise-in pointer-events-auto inline-flex h-(--toast-h) max-w-full items-center rounded-full bg-ink px-4 text-sm text-bone\" data-toast><span class=\"min-w-0 truncate\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 1, "<div class=\"motion-rise-in pointer-events-auto inline-flex h-(--toast-h) max-w-full items-center rounded-full bg-ink px-4 text-sm text-bone dark:glass dark:text-ink\" data-toast><span class=\"min-w-0 truncate\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
 		var templ_7745c5c3_Var2 string
 		templ_7745c5c3_Var2, templ_7745c5c3_Err = templ.JoinStringErrs(t.Message)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/web/atoms/toast.templ`, Line: 9, Col: 195}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/web/atoms/toast.templ`, Line: 9, Col: 220}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var2))
 		if templ_7745c5c3_Err != nil {

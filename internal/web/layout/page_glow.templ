@@ -1,0 +1,14 @@
+package layout
+
+// pageGlow はダークのページの地に重ねる 5 枚（右上の光・左下の光・上のフェード・下のフェード・粒。C9）を 1 つの固定のコンテナにまとめたもの。
+// 3 つの外枠（GUI・Dialog・Remote）が <body> の最初の子に置く。見た目は app.css の .page-glow（ダークだけ display: block。ライトは display: none）。
+// pointer-events: none・aria-hidden で操作にも読み上げにも出ない。z-index: -1 にはしないので、内容を包む要素が relative で、この上に重なる。
+templ pageGlow() {
+	<div class="page-glow" aria-hidden="true">
+		<span class="page-glow-tr"></span>
+		<span class="page-glow-bl"></span>
+		<span class="page-glow-fade-top"></span>
+		<span class="page-glow-fade-bottom"></span>
+		<span class="page-glow-grain"></span>
+	</div>
+}
