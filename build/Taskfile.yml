@@ -1,6 +1,6 @@
 version: '3'
 
-# wails3 の共通タスク。ビルド・パッケージは windows/Taskfile.yml。アイコン（appicon.*・windows/icon.ico・internal/app/tray-*.ico）は Nefos Remote の v5c の素材をそのまま置いたもので、ここでは作り直さない（#189）。
+# wails3 の共通タスク。ビルド・パッケージは windows/Taskfile.yml。アイコン（appicon.*・windows/icon.ico・internal/app/tray-*.ico）は Nefos Remote の v5c のポインターと Ousiass 共通のアプリアイコン枠（#289）の素材をそのまま置いたもので、ここでは作り直さない（#189）。
 # ルートの Taskfile.yml が `common:` として取り込む。フロントエンドのビルドはルートの `frontend:build`（static/）。
 
 tasks:
