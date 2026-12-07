@@ -794,7 +794,7 @@ func TestDarkSurfaceUtilitiesFollowTheGuide(t *testing.T) {
 	soft := utility("soft-glass")
 	for _, w := range []string{
 		"background: var(--surface-soft);", "backdrop-filter: blur(20px) saturate(1.4);", "-webkit-backdrop-filter: blur(20px) saturate(1.4);",
-		"border: 1px solid var(--surface-soft-border);", "box-shadow: inset 0 1px 0 var(--surface-soft-highlight);",
+		"border-width: 1px;", "border-color: var(--surface-soft-border);", "box-shadow: inset 0 1px 0 var(--surface-soft-highlight);",
 	} {
 		if !strings.Contains(soft, w) {
 			t.Errorf("@utility soft-glass lacks %q", w)
@@ -802,6 +802,10 @@ func TestDarkSurfaceUtilitiesFollowTheGuide(t *testing.T) {
 	}
 	if strings.Contains(soft, "0 12px") {
 		t.Error("soft-glass has no drop shadow (only the floating glass does)")
+	}
+	// S4（#298）: border のショートハンドは border-style を solid に戻し、空状態の破線（border-dashed）がダークで実線になる。
+	if regexp.MustCompile(`(?m)^\s*border:`).MatchString(soft) {
+		t.Error("soft-glass must not use the border shorthand (it resets border-style; the dashed empty state would turn solid in dark)")
 	}
 	opaque := utility("opaque-surface")
 	for _, w := range []string{"background: var(--surface);", "border: 1px solid var(--surface-border);", "box-shadow: inset 0 1px 0 var(--surface-highlight);"} {

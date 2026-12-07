@@ -10,7 +10,7 @@ import templruntime "github.com/a-h/templ/runtime"
 
 import "github.com/ousiassllc/puppet-remo/internal/web/atoms"
 
-// EmptyState は空状態（データがないとき）の表示。破線の枠・角丸 --r-card・padding 48/24 に、案内の文言を出す。ダークはソフトガラス（dark:soft-glass。#293）。
+// EmptyState は空状態（データがないとき）の表示。破線の枠・角丸 --r-card・padding 48/24 に、案内の文言を出す。ダークはソフトガラス（dark:soft-glass。#293）。破線（border-dashed）はダークでも保つ（soft-glass は border-style を持たない。S4）。
 // name は data-empty の値（テストと画面の判別に使う）。
 func EmptyState(name string) templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
