@@ -93,6 +93,8 @@ describe("<remo-screen-viewer>", () => {
   // トークンは app.css の :root が定義する（テストでは app.css を読み込まないので、同じ値を当てる）。
   const rootTokens: Record<string, string> = {
     "--r-md": "8px",
+    "--r-card": "16px",
+    "--r-full": "9999px",
     "--s-3": "12px",
     "--s-4": "16px",
     "--motion-fade-in": "320ms",
@@ -697,21 +699,33 @@ describe("<remo-screen-viewer>", () => {
       await until(() => h.viewer.shadowRoot?.querySelector(".banner") === null, "banner is faded out");
     });
 
-    // S1: 停止・通知のバナーは枠付きの面で、atoms.Alert/Notice と同じ角丸 --r-md（8px）・padding 12×16。
+    // S1: 停止・通知のバナーは枠付きの面で、atoms.Alert/Notice と同じ角丸 --r-card（16px）・padding 12×16。
     for (const [label, message] of [
       ["停止（halted）", halted("related_cross_process")],
       ["通知（notice）", { ...active, notices: ["capture_partial"], excluded: [{ window_id: "1002", process: "fakenotepad.exe", reason: "related_unverifiable" }] }],
     ] as const) {
-      it(`${label}のバナーは角丸 8px・padding 12×16`, async () => {
+      it(`${label}のバナーは角丸 16px・padding 12×16`, async () => {
         const h = await connect({ lease: heldByMe });
         h.socket.receiveJson(message);
         await h.viewer.updateComplete;
         const style = getComputedStyle(banner(h.viewer) as HTMLElement);
-        expect(style.borderTopLeftRadius).to.equal("8px");
+        expect(style.borderTopLeftRadius).to.equal("16px");
         expect(style.paddingTop).to.equal("12px");
         expect(style.paddingLeft).to.equal("16px");
       });
     }
+
+    // S1: バナーの「再開」「別のウィンドウを選ぶ」は atoms.Button と同じピル（--r-full）。8px の角にしない。
+    it("停止のバナーのボタンはピル（角丸 --r-full）", async () => {
+      const h = await connect({ lease: heldByMe });
+      h.socket.receiveJson(halted("related_cross_process"));
+      await h.viewer.updateComplete;
+      const buttons = (banner(h.viewer) as HTMLElement).querySelectorAll("button");
+      expect(buttons.length).to.be.greaterThan(0);
+      for (const b of buttons) {
+        expect(getComputedStyle(b).borderTopLeftRadius).to.equal("9999px");
+      }
+    });
 
     // C4: 状態は色だけにせず、アイコンと文言で伝える。停止（halted）は danger の xmark-circle、通知（notice）は warning の warning-triangle（接続オーバーレイと同じ Iconoir の SVG）。
     for (const [label, message, tone] of [
