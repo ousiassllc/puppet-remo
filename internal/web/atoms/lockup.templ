@@ -1,12 +1,12 @@
 package atoms
 
 // Lockup はヘッダーの製品ロゴ。360px 以上は「Nefos Remote」のロックアップ、360px 未満は文字ロゴの代わりにシンボルだけを出す（#263）。
-// 素材は static/src/brand の lockup-{light,dark}.svg（ロックアップ。加工せず配信）と symbol-{light,dark}.svg（小サイズ用の単色の v5c。Nefos の light-32・dark-32）。
+// 素材は static/src/brand の lockup-{light,dark}.svg（ロックアップ。ダークは地の板だけ取り除き、他は加工せず配信）と symbol-{light,dark}.svg（小サイズ用の単色の v5c。Nefos の light-32・dark-32）。
 //
-// ロックアップは 2000×560 で、自前の下地（ライトは --bone、ダークは --bone のダーク値）を持つ。sm（640px）以上は高さ 55px（ヘッダー h-14 の 56px から下の枠線 1px を引いた中身の高さ）で幅 196px。
-// sm 未満（390 幅など）は高さ 40px（幅 140px）に下げ、足りないときは幅を縮める。ただし 96px（min-w-24）より縮めない（object-contain。下地はヘッダーと同じ色なので余白は見えない）。
+// ロックアップは 2000×560。ライトは自前の下地（--bone）を持ち、ダークは背景が透明（全面の地の板 #050505 を取り除いた。#301）でガラスのヘッダーの上に四角い板が出ない。sm（640px）以上は高さ 55px（ヘッダー h-14 の 56px から下の枠線 1px を引いた中身の高さ）で幅 196px。
+// sm 未満（390 幅など）は高さ 40px（幅 140px）に下げ、足りないときは幅を縮める。ただし 96px（min-w-24）より縮めない（object-contain。ライトの下地はヘッダーと同じ色、ダークは透明なので、余白は見えない）。
 // シンボルは 24px 角で、読み上げの名前は包む span の role="img" aria-label="Nefos Remote"（中の img は alt=""）。縮まない（shrink-0）。
-// ロゴの下地とヘッダーの地を同じ --bone にそろえるため、ロゴを置くヘッダーは bg-bone にする。
+// ライトのロゴの下地とヘッダーの地を同じ --bone にそろえるため、ロゴを置くヘッダーは bg-bone にする。
 // ライト用・ダーク用の 2 枚ずつを出し、見えるほうを app.css（.brand-light・.brand-dark）がテーマ（data-theme・prefers-color-scheme）で切り替える。
 // 隠れているほうは display: none なので、読み上げには 1 つだけ出る。幅での切り替えは 2 つの包みの min-[360px]。
 //
