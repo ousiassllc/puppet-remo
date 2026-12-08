@@ -30,12 +30,13 @@ func TestAppCSSDefinesTheGuideNamedTokens(t *testing.T) {
 		"--gap-label", "--gap-help", "--gap-field",
 		"--gap-h1", "--gap-h2", "--gap-h3", "--gap-heading-body", "--gap-para",
 		"--pad-card", "--pad-card-sm", "--gap-card-section", "--gap-inline",
+		"--surface-sel", "--line-soft", "--r-card", "--card-edge-w",
 		"--gap-section", "--gap-section-sm",
 		"--bp-sm", "--bp-md", "--bp-lg", "--bp-xl",
 		"--tip-pad-y", "--tip-pad-x", "--z-popup", "--sb-size", "--sb-thumb", "--sb-thumb-hover", "--sb-thumb-active",
 		"--toast-h", "--icon-sm", "--icon-md", "--icon-lg", "--icon-xl",
 		"--table-pad-y", "--table-pad-x", "--table-pad-y-compact", "--table-pad-x-compact",
-		"--table-head-size", "--table-body-size", "--table-row-hover", "--table-divider",
+		"--table-head-size", "--table-body-size", "--row-hover", "--table-divider",
 	} {
 		if !regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(name) + `:`).MatchString(css) {
 			t.Errorf("app.css does not define %s", name)
@@ -83,10 +84,122 @@ func TestTailwindThemeReferencesTheNamedTokens(t *testing.T) {
 	for _, want := range []string{
 		"--spacing: var(--s-1);",
 		"--radius-sm: var(--r-sm);", "--radius-md: var(--r-md);", "--radius-lg: var(--r-lg);",
-		"--radius-xl: var(--r-xl);", "--radius-full: var(--r-full);",
+		"--radius-xl: var(--r-xl);", "--radius-card: var(--r-card);", "--radius-full: var(--r-full);",
 	} {
 		if !strings.Contains(css, want) {
 			t.Errorf("app.css @theme must contain %q", want)
+		}
+	}
+}
+
+// T3・面: 文字の段（app.css の @theme）と、カードの面（--surface-sel・--line-soft・--card-edge-w）の値。表の見出しは説明の段（13px）、カードの余白 --pad-card は 22px。
+// カードの枠はライトもダークも --card-edge-w: 0px（枠なし。面の色で分ける）。text-xs は @theme から外してある。
+func TestAppCSSTypeScaleAndCardSurfaceTokens(t *testing.T) {
+	css := readAppCSS(t)
+	for _, pat := range []string{
+		`(?m)^\s*--text-section:\s*1rem;`, `(?m)^\s*--text-section--line-height:\s*1\.5;`,
+		`(?m)^\s*--text-item:\s*0\.9375rem;`, `(?m)^\s*--text-item--line-height:\s*1\.5;`,
+		`(?m)^\s*--text-sm:\s*0\.875rem;`, `(?m)^\s*--text-sm--line-height:\s*1\.7;`,
+		`(?m)^\s*--text-desc:\s*0\.8125rem;`, `(?m)^\s*--text-desc--line-height:\s*1\.6;`,
+		`(?m)^\s*--text-tip:\s*0\.75rem;`,
+		`(?m)^\s*--table-head-size:\s*13px;`, `(?m)^\s*--pad-card:\s*22px;`,
+		`(?m)^\s*--card-edge-w:\s*0px;`,
+		`(?m)^\s*--r-card:\s*var\(--r-xl\);`,
+	} {
+		if !regexp.MustCompile(pat).MatchString(css) {
+			t.Errorf("app.css must match %s", pat)
+		}
+	}
+	if regexp.MustCompile(`(?m)^\s*--text-(?:xs|xl|2xl|3xl):`).MatchString(css) {
+		t.Error("app.css must not define --text-xs / xl / 2xl / 3xl (the type scale has no such rung)")
+	}
+}
+
+// #272: 表の行（td の行間 1.5・hover は --row-hover。#283・行頭の名前は項目名の段）と字間（見出し・項目 .01em / 本文・説明 .02em / ナビ・ボタン 0）は、
+// app.css のトークンで持つ。テンプレートは値（px・em・行間）を直書きせず、トークンのクラス（tracking-ui・text-item・hover:bg-(--row-hover)）で参照する。
+func TestTableRowAndTrackingTokens(t *testing.T) {
+	css := readAppCSS(t)
+	for _, pat := range []string{
+		`(?m)^\s*--table-body-leading:\s*1\.5;`,
+		`(?m)^\s*--tracking-heading:\s*0\.01em;`, `(?m)^\s*--tracking-body:\s*0\.02em;`, `(?m)^\s*--tracking-ui:\s*0;`,
+		`(?m)^\s*--text-page-title--letter-spacing:\s*var\(--tracking-heading\);`, `(?m)^\s*--text-section--letter-spacing:\s*var\(--tracking-heading\);`,
+		`(?m)^\s*--text-item--letter-spacing:\s*var\(--tracking-heading\);`, `(?m)^\s*--text-lg--letter-spacing:\s*var\(--tracking-heading\);`,
+		`(?m)^\s*--text-sm--letter-spacing:\s*var\(--tracking-body\);`, `(?m)^\s*--text-desc--letter-spacing:\s*var\(--tracking-body\);`,
+		`(?m)^\s*--text-base--letter-spacing:\s*var\(--tracking-body\);`, `(?m)^\s*--text-tip--letter-spacing:\s*var\(--tracking-body\);`,
+		`(?s)\btd \{\s*line-height:\s*var\(--table-body-leading\);\s*\}`,
+		`(?s)body \{[^}]*letter-spacing:\s*var\(--tracking-body\);`,
+		// forced-colors: hover の背景色の差は消えるので、Highlight の輪郭で示す。
+		`(?s)@media \(forced-colors: active\) \{\s*tbody tr:hover \{[^}]*outline:\s*1px solid Highlight;`,
+	} {
+		if !regexp.MustCompile(pat).MatchString(css) {
+			t.Errorf("app.css must match %s", pat)
+		}
+	}
+	// テンプレートの表の行は --row-hover を参照し、字間・行間の値を直書きしない。ボタンとナビは tracking-ui で字間 0。
+	hard := regexp.MustCompile(`\btracking-\[|\[letter-spacing:|-?[0-9.]+em\b`)
+	err := fs.WalkDir(os.DirFS(filepath.Join(".")), ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".templ") {
+			return err
+		}
+		src := readFile(t, path)
+		if strings.Contains(src, "<tr class=") && strings.Contains(src, "hover:bg-accent-soft") {
+			for _, line := range strings.Split(src, "\n") {
+				if strings.Contains(line, "<tr class=") && strings.Contains(line, "hover:bg-accent-soft") {
+					t.Errorf("%s: 表の行の hover は hover:bg-(--row-hover)（--accent-soft ではない）: %s", path, strings.TrimSpace(line))
+				}
+			}
+		}
+		if m := hard.FindString(src); m != "" {
+			t.Errorf("%s: 字間・行間を直書きしている（%q）。app.css のトークンを使う", path, m)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for file, want := range map[string]string{
+		"atoms/button.templ":     "font-semibold tracking-ui",
+		"organisms/chrome.templ": "text-item font-semibold tracking-ui",
+	} {
+		if !strings.Contains(readFile(t, file), want) {
+			t.Errorf("%s: ボタン・ナビは %q（字間 0）", file, want)
+		}
+	}
+}
+
+// #282: forced-colors（ハイコントラスト）で、主ボタン（.btn-primary）・ナビの現在地（aria-current="page"）・ロゴは、システム色に置き換える。
+// #285: ナビの「接続要求」件数バッジは、塗りが消えるので CanvasText の 1px の輪郭で丸を残す（現在地の行の中は HighlightText）。
+// 状態チップはアイコンで区別できるので変えない。Chromium の forcedColors エミュレーションで確かめた（docs/screenshots/issue-282）。実機のハイコントラストでは確かめていない。
+func TestForcedColorsPrimaryButtonNavAndLogo(t *testing.T) {
+	css := readAppCSS(t)
+	for _, pat := range []string{
+		// 主ボタン: ButtonText の塗り・ButtonFace の字・ButtonText の 1px の輪郭。バックプレートを敷かせない（forced-color-adjust: none）。
+		`(?s)@media \(forced-colors: active\) \{\s*\.btn-primary \{[^}]*forced-color-adjust:\s*none;[^}]*background:\s*ButtonText !important;[^}]*color:\s*ButtonFace !important;[^}]*border:\s*1px solid ButtonText;`,
+		// ナビの現在地: Highlight の地・HighlightText の字。
+		`(?s)@media \(forced-colors: active\) \{\s*#sidebar-nav \[aria-current="page"\] \{[^}]*forced-color-adjust:\s*none;[^}]*background:\s*Highlight !important;[^}]*color:\s*HighlightText !important;`,
+		// 件数バッジ: CanvasText の 1px の輪郭。現在地の行（Highlight の地）の中では HighlightText。
+		`(?s)@media \(forced-colors: active\) \{\s*#sidebar-nav \[data-pending-count\] \{\s*border:\s*1px solid CanvasText;\s*\}\s*#sidebar-nav \[aria-current="page"\] \[data-pending-count\] \{\s*border-color:\s*HighlightText;`,
+		// ロゴ: 画像（地の板つき）は隠し、形だけのマスクを CanvasText で塗る。
+		`(?s)\.brand-forced \{\s*display:\s*none;\s*\}`,
+		`(?s)@media \(forced-colors: active\) \{\s*\.brand-light,\s*\.brand-dark \{\s*display:\s*none !important;`,
+		`(?s)\.brand-forced \{[^}]*display:\s*block;[^}]*background-color:\s*CanvasText;`,
+		`\.brand-forced-lockup \{\s*mask-image:\s*url\("/static/brand/lockup-mono\.svg"\);`,
+		`\.brand-forced-symbol \{\s*mask-image:\s*url\("/static/brand/symbol-mono\.svg"\);`,
+	} {
+		if !regexp.MustCompile(pat).MatchString(css) {
+			t.Errorf("app.css must match %s", pat)
+		}
+	}
+	// マスクの素材は、地の板（rect）・グラデーション・色つきの塗りを持たない（形だけ。色は CSS の CanvasText が決める）。
+	for _, name := range []string{"lockup-mono.svg", "symbol-mono.svg"} {
+		svg := readFile(t, filepath.Join("..", "..", "static", "src", "brand", name))
+		for _, bad := range []string{"<rect", "<defs", "linearGradient", "url(#", "filter="} {
+			if strings.Contains(svg, bad) {
+				t.Errorf("%s に %q がある（地の板・プリズムの線は除く）", name, bad)
+			}
+		}
+		if strings.Count(svg, "<path") == 0 {
+			t.Errorf("%s に形（path）が無い", name)
 		}
 	}
 }
@@ -185,13 +298,13 @@ func TestSpinnerKeepsSpinningUnderReducedMotion(t *testing.T) {
 	}
 }
 
-// C8: 暗幕（--scrim）は大きな面なので、ダークでも純黒にせず --bone（#050505）系にする（ライトは 0.4、ダークは 0.6）。
+// C8: 暗幕（--scrim）は大きな面なので、ダークでも純黒にせず、ライトは --ink（#050505）系 0.4、ダークはページの地 --page（#0e0e0e）系 0.6 にする。
 func TestScrimIsNeverPureBlack(t *testing.T) {
 	css := readAppCSS(t)
 	if got := strings.Count(css, "--scrim: rgb(5 5 5 / 0.4);"); got != 1 {
 		t.Errorf("light --scrim defined %d times, want 1", got)
 	}
-	if got := strings.Count(css, "--scrim: rgb(5 5 5 / 0.6);"); got != 2 {
+	if got := strings.Count(css, "--scrim: rgb(14 14 14 / 0.6);"); got != 2 {
 		t.Errorf("dark --scrim defined %d times, want 2 ([data-theme=\"dark\"] and prefers-color-scheme)", got)
 	}
 	if strings.Contains(css, "--scrim: rgb(0 0 0") {
@@ -346,7 +459,7 @@ func TestTooltipShowsOnHoverAndFocusVisible(t *testing.T) {
 		return m[1]
 	}
 	base := rule(".tip")
-	for _, want := range []string{"visibility: hidden;", "padding: var(--tip-pad-y) var(--tip-pad-x);", "border-radius: var(--radius-sm);", "background: var(--ink);", "color: var(--bone);", "font-size: var(--text-xs);", "z-index: var(--z-dropdown);"} {
+	for _, want := range []string{"visibility: hidden;", "padding: var(--tip-pad-y) var(--tip-pad-x);", "border-radius: var(--radius-sm);", "background: var(--ink);", "color: var(--bone);", "font-size: var(--text-tip);", "z-index: var(--z-dropdown);"} {
 		if !strings.Contains(base, want) {
 			t.Errorf(".tip lacks %q:\n%s", want, base)
 		}
@@ -453,7 +566,7 @@ func TestViewerLocalStackingUsesZTokens(t *testing.T) {
 }
 
 // T1・T3（#209）: 文中・値のインライン code は 1 つの書き方で、app.css の `code` ルールが決める（Mono・--accent-soft 地・--r-sm・左右 4px・
-// 大きさは親に従う・文字色 --ink）。テンプレートの <code> には、チップの見た目のクラス（text-xs・px-*・py-*・bg-*・rounded-*・text-*・font-*）を付けない。
+// 大きさは親に従う・文字色 --ink）。テンプレートの <code> には、チップの見た目のクラス（text-desc・px-*・py-*・bg-*・rounded-*・text-*・font-*）を付けない。
 // 付けると画面ごとに大きさ・余白が分かれ、本文の中で 12px に縮む。折り返し・レイアウトのクラス（break-all・min-w-0 など）は付けてよい。
 func TestInlineCodeHasOneStyleFromAppCSS(t *testing.T) {
 	css := readAppCSS(t)
@@ -472,7 +585,7 @@ func TestInlineCodeHasOneStyleFromAppCSS(t *testing.T) {
 
 	codeOpen := regexp.MustCompile(`<code\b[^>]*>`)
 	classAttr := regexp.MustCompile(`class="([^"]*)"`)
-	styled := regexp.MustCompile(`^(text-(xs|sm|base|lg|xl|2xl|3xl|2xs|ink|mute)|px-|py-|p-|bg-|rounded|font-|border)`)
+	styled := regexp.MustCompile(`^(text-(sm|desc|item|section|tip|base|lg|2xs|page-title|ink|mute)|px-|py-|p-|bg-|rounded|font-|border)`)
 	found := 0
 	err := filepath.WalkDir(filepath.Join("..", "web"), func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".templ") {
@@ -600,6 +713,183 @@ func TestSentenceEmbeddedValuesAreWrapped(t *testing.T) {
 	for key := range plain {
 		if !used[key] {
 			t.Errorf("plain の表の %q は、もう文中に無い。表から外す", key)
+		}
+	}
+}
+
+// darkBlocks は app.css のダークの値を置く 2 か所（[data-theme="dark"] と prefers-color-scheme: dark の :root:not([data-theme="light"])）の本文。
+func darkBlocks(t *testing.T, css string) []string {
+	t.Helper()
+	var out []string
+	for _, head := range []string{"\n[data-theme=\"dark\"] {", "\n  :root:not([data-theme=\"light\"]) {"} {
+		start := strings.Index(css, head)
+		if start < 0 {
+			t.Fatalf("app.css lacks the dark block %q", strings.TrimSpace(head))
+		}
+		end := strings.Index(css[start:], "}")
+		out = append(out, css[start:start+end])
+	}
+	return out
+}
+
+// C8・C9・C13: ダークの値はガイドの最新版（地 --page #0e0e0e・--bone #141413・--surface #1c1c1a・--surface-sel と --accent-soft #2a2a2a・--row-hover #262624・
+// ソフトガラスと不透明の縁・ハイライトのトークン）。2 か所（data-theme と prefers-color-scheme）に同じ値を置く。ライトは変えない（--page は --bone と同じ）。
+func TestDarkTokensFollowTheGuide(t *testing.T) {
+	css := readAppCSS(t)
+	want := []string{
+		"--page: #0e0e0e;", "--bone: #141413;", "--surface: #1c1c1a;", "--surface-sel: #2a2a2a;", "--accent-soft: #2a2a2a;", "--row-hover: #262624;",
+		"--surface-border: rgb(255 255 255 / 0.08);", "--surface-highlight: rgb(255 255 255 / 0.04);",
+		"--surface-soft: rgb(20 20 18 / 0.55);", "--surface-soft-border: rgb(255 255 255 / 0.1);", "--surface-soft-highlight: rgb(255 255 255 / 0.05);",
+	}
+	for i, block := range darkBlocks(t, css) {
+		for _, w := range want {
+			if !strings.Contains(block, w) {
+				t.Errorf("dark block #%d lacks %q", i+1, w)
+			}
+		}
+		for _, old := range []string{"#050505", "#141414", "#1e1e21"} {
+			if strings.Contains(block, old) {
+				t.Errorf("dark block #%d still has the old value %s", i+1, old)
+			}
+		}
+	}
+	root := css[strings.Index(css, "\n:root {"):strings.Index(css, "\n[data-theme=\"dark\"] {")]
+	for _, w := range []string{"--bone: #f5f5f4;", "--page: var(--bone);", "--surface: #ffffff;", "--surface-sel: #ebebea;", "--row-hover: #f5f5f4;", "--accent-soft: #e7e7e5;"} {
+		if !strings.Contains(root, w) {
+			t.Errorf("light :root must keep %q (the light look does not change)", w)
+		}
+	}
+	for _, name := range []string{"--surface-border", "--surface-highlight", "--surface-soft", "--surface-soft-border", "--surface-soft-highlight"} {
+		if strings.Contains(root, name+":") {
+			t.Errorf("%s is dark-only; light :root must not define it", name)
+		}
+	}
+	if strings.Contains(css, "#000000") || regexp.MustCompile(`(?i)(?:#000|rgb\(0 0 0\))[;)\s]`).MatchString(strings.Join(darkBlocks(t, css), "")) {
+		t.Error("app.css must not use #000 for a surface or ground")
+	}
+}
+
+// C10・C13: ダークの面の三段（浮かぶガラス・ソフトガラス・不透明）は app.css の @utility 3 つに 1 か所ずつ定義し、値はガイドのとおり。
+// backdrop-filter 非対応は @supports not で不透明の --surface ＋ --surface-border ＋ --surface-highlight に落とす。
+func TestDarkSurfaceUtilitiesFollowTheGuide(t *testing.T) {
+	css := readAppCSS(t)
+	utility := func(name string) string {
+		t.Helper()
+		start := strings.Index(css, "@utility "+name+" {")
+		if start < 0 {
+			t.Fatalf("app.css lacks @utility %s", name)
+		}
+		end := strings.Index(css[start:], "\n}\n")
+		return css[start : start+end]
+	}
+	glass := utility("glass")
+	for _, w := range []string{
+		"background: rgba(20, 20, 18, 0.42);", "backdrop-filter: blur(28px) saturate(1.7);", "-webkit-backdrop-filter: blur(28px) saturate(1.7);",
+		"border: 1px solid rgba(255, 255, 255, 0.18);", "inset 0 1px 0 rgba(255, 255, 255, 0.28),", "0 12px 32px rgba(0, 0, 0, 0.35);",
+	} {
+		if !strings.Contains(glass, w) {
+			t.Errorf("@utility glass lacks %q", w)
+		}
+	}
+	soft := utility("soft-glass")
+	for _, w := range []string{
+		"background: var(--surface-soft);", "backdrop-filter: blur(20px) saturate(1.4);", "-webkit-backdrop-filter: blur(20px) saturate(1.4);",
+		"border-width: 1px;", "border-color: var(--surface-soft-border);", "box-shadow: inset 0 1px 0 var(--surface-soft-highlight);",
+	} {
+		if !strings.Contains(soft, w) {
+			t.Errorf("@utility soft-glass lacks %q", w)
+		}
+	}
+	if strings.Contains(soft, "0 12px") {
+		t.Error("soft-glass has no drop shadow (only the floating glass does)")
+	}
+	// S4（#298）: border のショートハンドは border-style を solid に戻し、空状態の破線（border-dashed）がダークで実線になる。
+	if regexp.MustCompile(`(?m)^\s*border:`).MatchString(soft) {
+		t.Error("soft-glass must not use the border shorthand (it resets border-style; the dashed empty state would turn solid in dark)")
+	}
+	opaque := utility("opaque-surface")
+	for _, w := range []string{"background: var(--surface);", "border: 1px solid var(--surface-border);", "box-shadow: inset 0 1px 0 var(--surface-highlight);"} {
+		if !strings.Contains(opaque, w) {
+			t.Errorf("@utility opaque-surface lacks %q", w)
+		}
+	}
+	for name, body := range map[string]string{"glass": glass, "soft-glass": soft} {
+		for _, w := range []string{"@supports not (backdrop-filter: blur(1px)) {", "background: var(--surface);", "border-color: var(--surface-border);", "box-shadow: inset 0 1px 0 var(--surface-highlight);"} {
+			if !strings.Contains(body[strings.Index(body, "@supports"):], w) {
+				t.Errorf("@utility %s: the @supports fallback lacks %q", name, w)
+			}
+		}
+	}
+	// dark: は data-theme="dark" の明示と、prefers-color-scheme: dark（data-theme="light" の明示を除く）の 2 か所に当てる。
+	if !strings.Contains(css, `&:where([data-theme="dark"], [data-theme="dark"] *)`) || !strings.Contains(css, `&:where(:root:not([data-theme="light"]) *)`) {
+		t.Error("@custom-variant dark must cover data-theme=dark and prefers-color-scheme: dark (unless data-theme=light)")
+	}
+}
+
+// blend は rgba(fg, α) を bg の上に重ねた合成後の #rrggbb（sRGB。CSS の合成と同じ）。
+func blend(t *testing.T, fg string, alpha float64, bg string) string {
+	t.Helper()
+	return mixHex(t, fg, bg, alpha)
+}
+
+// C13: ソフトガラス（--surface-soft rgba(20,20,18,.55)）の上の文字は、地の光のいちばん明るいところ（右上の光の中心 #212121）の上の合成後の背景で --ink 7:1・--mute 4.5:1 以上。
+// 実測（Chromium・ダーク）も同じ値: 光の中心 #212121 → 合成 #1a1a19 で --ink 17.4:1・--mute 5.1:1、インクの上 #0e0e0e → #111110 で 18.9:1・5.6:1。
+// 選択行 --surface-sel #2a2a2a の上の --mute-on-soft は 5.24:1。--ink は 7:1 を大きく超えるので、--mute 4.5:1 が効く条件。
+func TestSoftGlassKeepsInkAndMuteReadable(t *testing.T) {
+	css := readAppCSS(t)
+	block := `[data-theme="dark"]`
+	ink, mute := themeToken(t, css, block, "--ink"), themeToken(t, css, block, "--mute")
+	for _, tt := range []struct {
+		name, ground string
+		ink, mute    float64
+	}{
+		{"光の中心", "#212121", 17.4, 5.1},
+		{"インクの上", themeToken(t, css, block, "--page"), 18.8, 5.5},
+	} {
+		onSoft := blend(t, "#141412", 0.55, tt.ground)
+		if got := contrast(t, ink, onSoft); got < 7 || got < tt.ink {
+			t.Errorf("%s: ソフトガラス（%s）の上の --ink のコントラスト比 %.2f が 7:1（実測 %.1f）に届かない", tt.name, onSoft, got, tt.ink)
+		}
+		if got := contrast(t, mute, onSoft); got < 4.5 || got < tt.mute {
+			t.Errorf("%s: ソフトガラス（%s）の上の --mute のコントラスト比 %.2f が 4.5:1（実測 %.1f）に届かない", tt.name, onSoft, got, tt.mute)
+		}
+	}
+	muteOnSoft := mixHex(t, mute, ink, 0.85)
+	if got := contrast(t, muteOnSoft, themeToken(t, css, block, "--surface-sel")); got < 5.2 {
+		t.Errorf("--mute-on-soft (%s) on --surface-sel = %.2f, want >= 5.24", muteOnSoft, got)
+	}
+}
+
+// C9: ダークのページの地の 5 枚（光 2・フェード 2・粒）は、固定のコンテナ 1 つ（.page-glow）にまとめ、3 つの外枠（GUI・Dialog・Remote）が <body> の最初の子として置く。
+// コンテナは pointer-events: none で、z-index: -1 にしない。ライトには出さない（display: none）。値はガイドのとおり。
+func TestPageGlowIsPlacedInEveryLayout(t *testing.T) {
+	css := readAppCSS(t)
+	for _, w := range []string{
+		"top: -33%;", "right: -25%;", "width: 120vh;", "opacity: 0.18;", "rgba(245, 245, 244, 0.45), transparent 60%",
+		"bottom: -33%;", "left: -25%;", "width: 100vh;", "opacity: 0.1;", "rgba(245, 245, 244, 0.4), transparent 65%",
+		"filter: blur(64px);", "rgba(14, 14, 14, 0.85), transparent", "rgba(14, 14, 14, 0.9), transparent",
+		"baseFrequency='0.9'", "numOctaves='2'", "stitchTiles='stitch'", "mix-blend-mode: overlay;", "opacity: 0.13;", "background-size: 160px 160px;",
+		"position: fixed;", "pointer-events: none;", "background-color: var(--page);",
+	} {
+		if !strings.Contains(css, w) {
+			t.Errorf("app.css lacks %q (the dark page ground)", w)
+		}
+	}
+	glow := css[strings.Index(css, "  .page-glow {"):strings.Index(css, "  .page-glow > span {")]
+	if strings.Contains(glow, "z-index") || !strings.Contains(glow, "display: none;") {
+		t.Errorf(".page-glow must be hidden in light and must not use z-index (-1 hides it behind the body background):\n%s", glow)
+	}
+	// 粒の overlay はコンテナの中の下地と混ざる。コンテナ自身に --page の地が無いと白のまま乗り、光の当たらない所が #191919 前後に浮く（body の地は文脈の外で効かない）。
+	if !strings.Contains(glow, "background-color: var(--page);") {
+		t.Errorf(".page-glow must carry the --page ground itself so the grain's overlay blends with #0e0e0e, not with transparent:\n%s", glow)
+	}
+	src := readFile(t, "layout/gui.templ") + readFile(t, "layout/remote.templ")
+	if got := strings.Count(src, "@pageGlow()"); got != 3 {
+		t.Errorf("layout.GUI・Dialog・Remote must each place @pageGlow() (found %d, want 3)", got)
+	}
+	for _, file := range []string{"layout/gui.templ", "layout/remote.templ"} {
+		if strings.Contains(readFile(t, file), `class="min-h-screen bg-bone`) {
+			t.Errorf("%s: <body> must use bg-page", file)
 		}
 	}
 }

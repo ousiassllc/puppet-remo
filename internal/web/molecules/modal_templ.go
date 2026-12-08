@@ -150,7 +150,7 @@ func Modal(m view.ConfirmModal) templ.Component {
 	})
 }
 
-// ModalShell はモーダルの枠（暗幕・題・右上の ×）。中身（children）は本文とボタンの並び。
+// ModalShell はモーダルの枠（暗幕・題・右上の ×）。ダークはガラス面（dark:glass。ガラスの box-shadow を使い、--shadow-modal は上書きされる。#293）。ライトは --line-soft の枠・--shadow-modal のまま。中身（children）は本文とボタンの並び。
 func ModalShell(title string) templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
 		templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context
@@ -172,7 +172,7 @@ func ModalShell(title string) templ.Component {
 			templ_7745c5c3_Var5 = templ.NopComponent
 		}
 		ctx = templ.ClearChildren(ctx)
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 8, "<div id=\"modal\" class=\"motion-modal-in fixed inset-0 z-(--z-modal) flex items-center justify-center bg-scrim p-4 md:p-6\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"modal-title\"><div class=\"motion-modal-rise-in w-full max-w-md rounded-xl border border-border bg-surface p-6 shadow-modal\"><div class=\"flex items-start justify-between gap-4\"><h2 id=\"modal-title\" class=\"text-lg font-semibold text-ink\">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 8, "<div id=\"modal\" class=\"motion-modal-in fixed inset-0 z-(--z-modal) flex items-center justify-center bg-scrim p-4 md:p-6\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"modal-title\"><div class=\"motion-modal-rise-in w-full max-w-md rounded-xl border border-line-soft bg-surface p-6 shadow-modal dark:glass\"><div class=\"flex items-start justify-between gap-4\"><h2 id=\"modal-title\" class=\"text-lg font-semibold text-ink\">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

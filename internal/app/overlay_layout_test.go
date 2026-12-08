@@ -188,7 +188,7 @@ func TestOverlayOuterInkOnATinyMonitor(t *testing.T) {
 	}
 }
 
-// 色は app.css のトークンの値（ライト: --ink #050505・--bone #f5f5f4・--surface #ffffff、ダーク: --ink #ffffff・--bone #050505・--surface #141414）。
+// 色は app.css のトークンの値（ライト: --ink #050505・--bone #f5f5f4・--surface #ffffff、ダーク: --ink #ffffff・--bone #141413・--surface #1c1c1a）。
 // 枠は外側が --ink・内側が --bone、札は --surface の地に --ink の文字。COLORREF は 0x00BBGGRR。
 func TestOverlayColorsMatchTheTokens(t *testing.T) {
 	if got := colorRef(0xf5f5f4); got != 0xf4f5f5 {
@@ -199,7 +199,7 @@ func TestOverlayColorsMatchTheTokens(t *testing.T) {
 	}
 	want := map[bool]overlayColors{
 		false: {Outer: 0x050505, Inner: 0xf4f5f5, LabelBG: 0xffffff, LabelText: 0x050505},
-		true:  {Outer: 0xffffff, Inner: 0x050505, LabelBG: 0x141414, LabelText: 0xffffff},
+		true:  {Outer: 0xffffff, Inner: 0x131414, LabelBG: 0x1a1c1c, LabelText: 0xffffff},
 	}
 	for dark, w := range want {
 		if got := overlayColorsFor(dark); got != w {
