@@ -562,3 +562,18 @@ func TestResolveLooseWhileTargetIsCreated(t *testing.T) {
 		}
 	}
 }
+
+// リンク先の無いリンクは、置き場所が作られる競合への対処（上のテスト）を入れても、解決できずに error のまま（fail closed）。
+func TestResolveLooseDanglingLinkFailsClosed(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "inbox")
+	if err := os.Symlink(filepath.Join(base, "missing"), link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if got, err := resolveLoose(link); err == nil {
+		t.Fatalf("resolveLoose(dangling link) = %q, nil; want error", got)
+	}
+}
