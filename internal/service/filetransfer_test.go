@@ -536,3 +536,29 @@ func TestNewFileTransferValidatesConfig(t *testing.T) {
 		}
 	}
 }
+
+// resolveLoose は、まだ無い置き場所が比べている最中に別の Put に作られても、リンク先の無いリンクと取り違えて失敗しない
+// （取り違えると「置き場所がデータ置き場と重なる」と誤って判定され、同時の Put が落ちる。#308）。
+func TestResolveLooseWhileTargetIsCreated(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3000 {
+		p := filepath.Join(base, strconv.Itoa(i), "inbox")
+		start := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			<-start
+			done <- os.MkdirAll(p, 0o700)
+		}()
+		close(start)
+		got, err := resolveLoose(p)
+		if mkErr := <-done; mkErr != nil {
+			t.Fatal(mkErr)
+		}
+		if err != nil || got != p {
+			t.Fatalf("resolveLoose(%q) = %q, %v", p, got, err)
+		}
+	}
+}

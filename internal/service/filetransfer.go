@@ -202,8 +202,11 @@ func resolveLoose(p string) (string, error) {
 		if !errors.Is(err, fs.ErrNotExist) {
 			return "", err
 		}
-		if _, lerr := os.Lstat(cur); lerr == nil {
-			return "", err // リンク先が無いリンク
+		if fi, lerr := os.Lstat(cur); lerr == nil {
+			if fi.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
+				return "", err // リンク先が無いリンク（Windows のジャンクションは ModeIrregular）
+			}
+			continue // EvalSymlinks のあとに別の Put が作った。実体があるので解決し直す（リンク先の無いリンクではない）
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
