@@ -193,6 +193,7 @@ func resolvedOverlaps(a, b string) bool {
 func resolveLoose(p string) (string, error) {
 	cur := filepath.Clean(p)
 	var tail []string
+	appeared := false // cur が EvalSymlinks のあとに現れたとして解決し直し済みか（1 つの要素につき 1 回だけ）
 	for {
 		real, err := filepath.EvalSymlinks(cur)
 		if err == nil {
@@ -202,8 +203,12 @@ func resolveLoose(p string) (string, error) {
 		if !errors.Is(err, fs.ErrNotExist) {
 			return "", err
 		}
-		if _, lerr := os.Lstat(cur); lerr == nil {
-			return "", err // リンク先が無いリンク
+		if fi, lerr := os.Lstat(cur); lerr == nil {
+			if fi.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 || appeared {
+				return "", err // リンク先が無いリンク（Windows のジャンクションは ModeIrregular）。解決し直しても ENOENT のままなら、どちらでも fail closed
+			}
+			appeared = true // EvalSymlinks のあとに別の Put が作った実体。リンクではないので、同じ cur を解決し直す
+			continue
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
@@ -211,6 +216,7 @@ func resolveLoose(p string) (string, error) {
 		}
 		tail = append(tail, filepath.Base(cur))
 		cur = parent
+		appeared = false
 	}
 }
 
