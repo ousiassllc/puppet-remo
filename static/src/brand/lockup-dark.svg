@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="2000" height="560" viewBox="0 0 2000 560" fill="none">
-<rect width="2000" height="560" fill="#050505"/>
 <g transform="translate(71.11,140.00) scale(0.273438)">
 <rect x="0.5" y="0.5" width="1023" height="1023" rx="224" fill="#141414" stroke="#2a2a2a" stroke-width="1"/>
 <defs><linearGradient id="prism-remote-1024-dark-100" gradientUnits="userSpaceOnUse" x1="810.65" y1="480.61" x2="705.03" y2="742.04"><stop offset="0.00" stop-color="#a78bfa" stop-opacity="0.90"/>
