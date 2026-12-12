@@ -53,7 +53,7 @@ type thumbTarget struct {
 // launch_app は Do を通らない（Launch）ので、ここではなく Launch が常に撮る。
 func opChangesScreen(op domain.Op) bool {
 	switch op.(type) {
-	case domain.Click, domain.Drag, domain.Scroll, domain.KeyPress, domain.TypeText, domain.FocusWindow,
+	case domain.Click, domain.Drag, domain.Scroll, domain.KeyPress, domain.TypeText, domain.FocusWindow, domain.CloseWindow,
 		domain.MouseButton, domain.Wheel, domain.KeyEvent, domain.UIAction:
 		return true
 	}

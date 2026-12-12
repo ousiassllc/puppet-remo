@@ -112,6 +112,91 @@ func (u *UIAutomation) walkWindow(ctx context.Context, win domain.WindowInfo, ma
 	return walked, err
 }
 
+// walkElement は ref の要素を専用スレッドの上で生きたまま引き当て、その要素を根（walked[0]）に走査する（Resolve と同じ特定の規則）。
+// ウィンドウが無い・HWND が別のプロセスのものになった・要素が無い、のいずれも ErrStaleElement。
+func (u *UIAutomation) walkElement(ctx context.Context, ref domain.ElementRef, maxDepth, maxNodes int) (domain.WindowInfo, []uiaWalked, error) {
+	if err := ctx.Err(); err != nil {
+		return domain.WindowInfo{}, nil, err
+	}
+	if maxDepth < 1 || maxNodes < 1 {
+		return domain.WindowInfo{}, nil, domain.ErrInvalidArgument.WithMsg("limits must be at least 1")
+	}
+	if len(ref.RuntimeID) == 0 {
+		return domain.WindowInfo{}, nil, domain.ErrStaleElement
+	}
+	win, err := uiaResolveWindow(ctx, u.windows, ref.WindowID())
+	if errors.Is(err, domain.ErrWindowNotFound) || err == nil && win.PID != ref.PID {
+		return domain.WindowInfo{}, nil, domain.ErrStaleElement
+	}
+	if err != nil {
+		return domain.WindowInfo{}, nil, err
+	}
+	hwnd, err := uiaWindowHandle(win)
+	if err != nil {
+		return domain.WindowInfo{}, nil, domain.ErrStaleElement
+	}
+	var walked []uiaWalked
+	err = u.worker.Do(ctx, func() error {
+		root, err := u.backend.Root(uintptr(hwnd))
+		if err != nil {
+			return err
+		}
+		node, err := uiaFindLive(ctx, root, ref.RuntimeID, uiaResolveMaxNodes)
+		if err != nil {
+			return err
+		}
+		walked, err = walkUIA(ctx, node, maxDepth, maxNodes) // node の所有権は walkUIA が引き取る
+		return err
+	})
+	if errors.Is(err, domain.ErrWindowNotFound) { // 一覧に出たあとに閉じた
+		return domain.WindowInfo{}, nil, domain.ErrStaleElement
+	}
+	if err != nil {
+		return domain.WindowInfo{}, nil, err
+	}
+	return win, walked, nil
+}
+
+// Subtree は platform.UIAutomation.Subtree。
+func (u *UIAutomation) Subtree(ctx context.Context, ref domain.ElementRef, maxDepth, maxNodes int) (domain.UINode, error) {
+	win, walked, err := u.walkElement(ctx, ref, maxDepth, maxNodes)
+	if err != nil {
+		return domain.UINode{}, err
+	}
+	return uiaTreeFromWalked(walked, uiaIDMaker{hwnd: ref.HWND, pid: win.PID}), nil
+}
+
+// FindWithin は platform.UIAutomation.FindWithin。根の要素自身は結果に含めない。
+func (u *UIAutomation) FindWithin(ctx context.Context, within domain.ElementRef, match func(domain.UIElementInfo) bool, maxResults, maxNodes int) (domain.UIFindResult, error) {
+	if maxResults < 1 {
+		return domain.UIFindResult{}, domain.ErrInvalidArgument.WithMsg("limits must be at least 1")
+	}
+	win, walked, err := u.walkElement(ctx, within, uiaUnlimitedDepth, maxNodes)
+	if err != nil {
+		return domain.UIFindResult{}, err
+	}
+	return uiaFindIn(win, walked[1:], uiaIDMaker{hwnd: within.HWND, pid: win.PID}, uiaAnyTruncated(walked), match, maxResults), nil
+}
+
+// uiaFindIn は走査結果 walked（幅優先）のうち match が true の要素を、最大 maxResults 件の結果にする。
+// scanTruncated は走査が打ち切られていたか。一致がまだあるのに maxResults で止めたときも Truncated。
+func uiaFindIn(win domain.WindowInfo, walked []uiaWalked, ids uiaIDMaker, scanTruncated bool, match func(domain.UIElementInfo) bool, maxResults int) domain.UIFindResult {
+	res := domain.UIFindResult{Window: win, Truncated: scanTruncated}
+	for _, w := range walked {
+		info := uiaElementInfo(w.props)
+		if !match(info) {
+			continue
+		}
+		if len(res.Elements) == maxResults {
+			res.Truncated = true
+			break
+		}
+		info.ID = ids.id(w.props.RuntimeID)
+		res.Elements = append(res.Elements, info)
+	}
+	return res
+}
+
 // Tree は platform.UIAutomation.Tree。maxDepth・maxNodes が 1 未満なら ErrInvalidArgument。
 func (u *UIAutomation) Tree(ctx context.Context, windowID string, maxDepth, maxNodes int) (domain.UINode, error) {
 	win, walked, err := u.walk(ctx, windowID, maxDepth, maxNodes)
@@ -138,21 +223,7 @@ func (u *UIAutomation) Find(ctx context.Context, windowID string, match func(dom
 	if err != nil {
 		return domain.UIFindResult{}, err
 	}
-	ids := uiaIDMaker{hwnd: hwnd, pid: win.PID}
-	res := domain.UIFindResult{Window: win, Truncated: uiaAnyTruncated(walked)}
-	for _, w := range walked {
-		info := uiaElementInfo(w.props)
-		if !match(info) {
-			continue
-		}
-		if len(res.Elements) == maxResults {
-			res.Truncated = true
-			break
-		}
-		info.ID = ids.id(w.props.RuntimeID)
-		res.Elements = append(res.Elements, info)
-	}
-	return res, nil
+	return uiaFindIn(win, walked, uiaIDMaker{hwnd: hwnd, pid: win.PID}, uiaAnyTruncated(walked), match, maxResults), nil
 }
 
 // uiaResolveMaxNodes は Resolve が要素を探して走査する節点の上限。

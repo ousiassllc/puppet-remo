@@ -54,7 +54,8 @@ const (
 	PatternSelection      = "Selection"
 )
 
-// UIElementInfo は探索で見つけた UI 要素 1 件（platform.UIAutomation.Find・Resolve の結果）。値・テキスト本文は持たない。
+// UIElementInfo は探索で見つけた UI 要素 1 件（platform.UIAutomation.Find・FindWithin・Resolve の結果）。
+// Value は find_ui_element だけが利用者へ返す（ui_action・wait_for の結果には出さない。MCP 層が決める）。
 type UIElementInfo struct {
 	ID           string // 要素 ID（ElementRef の文字列）。Find の match に渡す時点では空
 	ControlType  string // ControlType の名前（"Button"）
@@ -65,6 +66,9 @@ type UIElementInfo struct {
 	Enabled      bool
 	Offscreen    bool
 	Patterns     []string
+	// Value は ValuePattern の値（Value パターンを持たない要素・値が空の要素は空）。パスワード欄では空で、ValueRedacted が立つ。
+	Value         string
+	ValueRedacted bool
 }
 
 // UIFindResult は platform.UIAutomation.Find の結果。

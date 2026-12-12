@@ -52,6 +52,10 @@ func (g InputGuard) Check(ctx context.Context, op domain.Op, mon []domain.Monito
 		return g.checkForeground(domain.CheckInputTarget)
 	case domain.FocusWindow:
 		return g.checkWindowByID(ctx, o.ID, domain.CheckObserveTarget)
+	case domain.CloseWindow:
+		// 自ウィンドウ（オーバーレイを含む。座標を通らないので下へ抜ける理屈が無い）・昇格ウィンドウ（UIPI）は input_blocked。
+		// ウィンドウが無ければここでは許可し、実行側（platform）が window_not_found にする。
+		return g.checkWindowByID(ctx, o.ID, domain.CheckUIActionTarget)
 	case domain.UIAction:
 		// 要素のあるウィンドウ（要素 ID の HWND）を検査する。自ウィンドウ（オーバーレイを含む）・昇格ウィンドウは input_blocked。
 		// ウィンドウが無ければここでは許可し、実行側（platform）が stale_element にする。

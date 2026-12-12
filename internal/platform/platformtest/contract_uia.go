@@ -172,9 +172,89 @@ func RunUIAutomationContract(t *testing.T, newUIA func(t *testing.T) platform.UI
 		requireCode(t, err, domain.ErrStaleElement, "Resolve(unknown window)")
 	})
 
+	t.Run("Subtree and FindWithin stay inside the element", func(t *testing.T) {
+		u := newUIA(t)
+		matchAll := func(domain.UIElementInfo) bool { return true }
+		full, err := u.Tree(ctx, "", largeLimit, largeLimit)
+		if err != nil {
+			t.Fatalf("Tree: %v", err)
+		}
+		// 子を持ち、引き直せる ID を持つ節点（根以外を優先）。
+		var branch *domain.UINode
+		var visit func(n *domain.UINode, isRoot bool)
+		visit = func(n *domain.UINode, isRoot bool) {
+			if n.ID != "" && len(n.Children) > 0 && (branch == nil || (!isRoot && branch.ID == full.ID)) {
+				branch = n
+			}
+			for i := range n.Children {
+				visit(&n.Children[i], false)
+			}
+		}
+		visit(&full, true)
+		if branch == nil {
+			t.Fatal("the foreground window has no element with children and an id; the contract needs one")
+		}
+		ref, err := domain.ParseElementRef(branch.ID)
+		if err != nil {
+			t.Fatalf("the tree returned the id %q, which does not parse: %v", branch.ID, err)
+		}
+
+		sub, err := u.Subtree(ctx, ref, largeLimit, largeLimit)
+		if err != nil {
+			t.Fatalf("Subtree(%s): %v", branch.ID, err)
+		}
+		if sub.ID != branch.ID || countNodes(sub) != countNodes(*branch) {
+			t.Errorf("Subtree(%s) = id %q with %d nodes; want the same element with %d nodes", branch.ID, sub.ID, countNodes(sub), countNodes(*branch))
+		}
+		if d := depthOf(sub); d != depthOf(*branch) {
+			t.Errorf("Subtree depth = %d, want %d", d, depthOf(*branch))
+		}
+		limited, err := u.Subtree(ctx, ref, largeLimit, 1)
+		if err != nil || countNodes(limited) != 1 || !limited.Truncated {
+			t.Errorf("Subtree(maxNodes 1) = %d nodes, Truncated %v, %v; want the element alone, marked Truncated", countNodes(limited), limited.Truncated, err)
+		}
+
+		within, err := u.FindWithin(ctx, ref, matchAll, largeLimit, largeLimit)
+		if err != nil {
+			t.Fatalf("FindWithin(%s): %v", branch.ID, err)
+		}
+		if want := countNodes(*branch) - 1; len(within.Elements) != want || within.Truncated {
+			t.Errorf("FindWithin(%s) = %d elements, Truncated %v; want %d (the descendants, not the element itself)", branch.ID, len(within.Elements), within.Truncated, want)
+		}
+		for _, e := range within.Elements {
+			if e.ID == branch.ID {
+				t.Errorf("FindWithin(%s) returned the element itself", branch.ID)
+			}
+		}
+		if within.Window.ID != ref.WindowID() {
+			t.Errorf("FindWithin window = %q, want %q", within.Window.ID, ref.WindowID())
+		}
+		one, err := u.FindWithin(ctx, ref, matchAll, 1, largeLimit)
+		if err != nil || len(one.Elements) != 1 || (countNodes(*branch) > 2 && !one.Truncated) {
+			t.Errorf("FindWithin(maxResults 1) = %d elements, Truncated %v, %v", len(one.Elements), one.Truncated, err)
+		}
+		_, err = u.FindWithin(ctx, ref, matchAll, 0, 10)
+		requireCode(t, err, domain.ErrInvalidArgument, "FindWithin limits")
+		_, err = u.Subtree(ctx, ref, 0, 10)
+		requireCode(t, err, domain.ErrInvalidArgument, "Subtree limits")
+
+		gone := domain.ElementRef{HWND: 1 << 40, PID: 1, RuntimeID: []int32{1, 2}}
+		_, err = u.Subtree(ctx, gone, 5, 10)
+		requireCode(t, err, domain.ErrStaleElement, "Subtree(unknown window)")
+		_, err = u.FindWithin(ctx, gone, matchAll, 5, 10)
+		requireCode(t, err, domain.ErrStaleElement, "FindWithin(unknown window)")
+		noRuntimeID := domain.ElementRef{HWND: ref.HWND, PID: ref.PID}
+		_, err = u.Subtree(ctx, noRuntimeID, 5, 10)
+		requireCode(t, err, domain.ErrStaleElement, "Subtree(no runtime id)")
+	})
+
 	t.Run("canceled context", func(t *testing.T) {
 		u := newUIA(t)
-		_, err := u.Tree(canceledCtx(), "", 5, 10)
+		_, err := u.Subtree(canceledCtx(), domain.ElementRef{HWND: 1, PID: 1, RuntimeID: []int32{1}}, 5, 10)
+		requireCanceled(t, err, "Subtree")
+		_, err = u.FindWithin(canceledCtx(), domain.ElementRef{HWND: 1, PID: 1, RuntimeID: []int32{1}}, func(domain.UIElementInfo) bool { return true }, 5, 10)
+		requireCanceled(t, err, "FindWithin")
+		_, err = u.Tree(canceledCtx(), "", 5, 10)
 		requireCanceled(t, err, "Tree")
 		_, err = u.Snapshot(canceledCtx(), "", 10)
 		requireCanceled(t, err, "Snapshot")

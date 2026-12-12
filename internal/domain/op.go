@@ -50,6 +50,10 @@ type TypeText struct{ Text string }
 // FocusWindow は ID（HWND の 10 進文字列）のウィンドウを前面にする（FR-M12）。
 type FocusWindow struct{ ID string }
 
+// CloseWindow は ID（HWND の 10 進文字列）のウィンドウを穏やかに閉じるよう要求する（#310 R2。FR-M33。WM_CLOSE 相当）。
+// 要求を投函するだけで、閉じたことは待たない（保存の確認などでアプリが拒否・遅延しうる）。カーソルもフォーカスも動かさない。
+type CloseWindow struct{ ID string }
+
 // ClipboardRead はクリップボードのテキストを読む（FR-M13）。
 type ClipboardRead struct{}
 
@@ -58,16 +62,23 @@ type ClipboardWrite struct{ Text string }
 
 // GetUITree はウィンドウの UI Automation ツリーを読む（FR-M14）。
 // WindowID が空なら前面ウィンドウ。MaxDepth・MaxNodes が 0 なら既定値（5・500）。
+// ElementID（#310 R1）があれば、その要素を根にした部分木を読む（要素のウィンドウが対象。WindowID は空か、要素のウィンドウと同じ）。
 type GetUITree struct {
 	WindowID           string
+	ElementID          string
 	MaxDepth, MaxNodes int
 }
 
 // FindUIElement はウィンドウの中の UI 要素を探す（#267。読み取りだけで入力しない）。Window が空なら前面ウィンドウ。
 // MaxResults が 0 なら既定値（20。上限 100）。
+// Within（#310 R1）は祖先の要素 ID で、その子孫（要素自身を除く）の中だけを探す。要素のウィンドウが対象になるので、Window は空か
+// window_id が要素のウィンドウと同じでなければならない。Nth（0 起点）は、一致を浅い階層から数えた n 番目の 1 件だけを返す
+// （一致が足りなければ要素なし。MaxResults とは併用できない）。
 type FindUIElement struct {
 	Window     WindowLocator
 	Element    ElementLocator
+	Within     string
+	Nth        *int
 	MaxResults int
 }
 
@@ -129,6 +140,7 @@ func (Scroll) isOp()         {}
 func (KeyPress) isOp()       {}
 func (TypeText) isOp()       {}
 func (FocusWindow) isOp()    {}
+func (CloseWindow) isOp()    {}
 func (ClipboardRead) isOp()  {}
 func (ClipboardWrite) isOp() {}
 func (GetUITree) isOp()      {}

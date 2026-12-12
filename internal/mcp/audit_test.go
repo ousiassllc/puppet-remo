@@ -13,7 +13,7 @@ import (
 // それ以外の全ツールは、mcp 層が 1 回だけ記録する（FR-AU01）。
 var controlAudited = []string{
 	"mouse_move", "left_click", "right_click", "middle_click", "double_click", "triple_click",
-	"left_click_drag", "scroll", "key", "type", "wait", "focus_window", "clipboard_read", "clipboard_write", "get_ui_tree",
+	"left_click_drag", "scroll", "key", "type", "wait", "focus_window", "close_window", "clipboard_read", "clipboard_write", "get_ui_tree",
 	"find_ui_element", "wait_for", "ui_action", "launch_app",
 	// ファイル転送は service.FileTransfer が自分で監査する（#264。パス・大きさ・SHA-256 を持つので、mcp 層の引数の要約では足りない）。
 	"put_file", "get_file", "list_files", "delete_file",
@@ -35,6 +35,8 @@ var toolCallArgs = map[string]map[string]any{
 	"type":            {"text": "hunter2"},
 	"wait":            {"ms": 0},
 	"focus_window":    {"id": "w1"},
+	"close_window":    {"window_id": "w1"},
+	"resume_target":   {},
 	"clipboard_write": {"text": "hunter2"},
 	"get_ui_tree":     {"window_id": "w1"},
 	"find_ui_element": {"name": "hunter2", "window_id": "w1"},
@@ -57,7 +59,7 @@ func TestMCPLayerAuditsExactlyTheToolsControlDoesNotAudit(t *testing.T) {
 	for name := range wantTools {
 		t.Run(name, func(t *testing.T) {
 			a := &auditLog{}
-			e := newEnv(t, func(c *Config) { c.Audit = a })
+			e := newEnv(t, func(c *Config) { c.Audit = a; c.ScopedWindows = &fakeWindowPicker{} })
 			e.ctl.tree = sampleTree()
 			e.ctl.apps = []domain.AppSummary{{ID: "app-1", Label: "Notepad"}}
 			e.agent.put("c1", domain.Task{ID: "task-seed", Status: domain.TaskRunning})

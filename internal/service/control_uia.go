@@ -60,6 +60,25 @@ func planFindUIElement(o domain.FindUIElement) (domain.FindUIElement, error) {
 	if o.MaxResults < 0 || o.MaxResults > maxFindResults {
 		return o, domain.ErrInvalidArgument.WithMsg(fmt.Sprintf("max_results must be between 0 and %d", maxFindResults))
 	}
+	if o.Nth != nil {
+		if *o.Nth < 0 || *o.Nth >= maxFindResults {
+			return o, domain.ErrInvalidArgument.WithMsg(fmt.Sprintf("nth must be between 0 and %d", maxFindResults-1))
+		}
+		if o.MaxResults != 0 {
+			return o, domain.ErrInvalidArgument.WithMsg("nth and max_results cannot be used together (nth returns at most one element)")
+		}
+	}
+	if o.Within != "" {
+		// 祖先の要素のウィンドウが探す窓になる。window_id は、あれば同じであること。title・process_name は併用できない（窓を二重に指すため）。
+		ref, err := domain.ParseElementRef(o.Within)
+		if err != nil {
+			return o, domain.ErrInvalidArgument.WithMsg("within is not a valid element id (use an id returned by find_ui_element or get_ui_tree)")
+		}
+		if o.Window.Title != "" || o.Window.ProcessName != "" || o.Window.WindowID != "" && o.Window.WindowID != ref.WindowID() {
+			return o, domain.ErrInvalidArgument.WithMsg("within already identifies the window; omit title and process_name, and window_id must be the window of within")
+		}
+		o.Window = domain.WindowLocator{WindowID: ref.WindowID(), Match: o.Window.Match}
+	}
 	if o.MaxResults == 0 {
 		o.MaxResults = defaultFindResults
 	}
@@ -124,17 +143,43 @@ func (c *control) checkObservable(ctx context.Context, w domain.WindowInfo) erro
 }
 
 // findElement は FindUIElement の実行。
+// within があれば、その要素の子孫の中だけを探す（窓は要素のもの。窓の検査は InputGuard が済ませている）。
+// nth があれば、一致を浅い階層から数えた n 番目（0 起点）の 1 件だけを返す（無ければ要素なし）。
 func (c *control) findElement(ctx context.Context, o domain.FindUIElement) (Result, error) {
-	win, ok, err := c.locateWindow(ctx, o.Window)
+	limit := o.MaxResults
+	if o.Nth != nil {
+		limit = *o.Nth + 1
+	}
+	var (
+		res domain.UIFindResult
+		err error
+	)
+	if o.Within != "" {
+		var ref domain.ElementRef
+		if ref, err = domain.ParseElementRef(o.Within); err != nil {
+			return Result{}, err
+		}
+		res, err = c.ui.FindWithin(ctx, ref, o.Element.Matches, limit, uiFindScanNodes)
+	} else {
+		win, ok, lerr := c.locateWindow(ctx, o.Window)
+		if lerr != nil {
+			return Result{}, lerr
+		}
+		if !ok {
+			return Result{}, domain.ErrWindowNotFound.WithMsg("no window matches the window locator")
+		}
+		res, err = c.ui.Find(ctx, win.ID, o.Element.Matches, limit, uiFindScanNodes)
+	}
 	if err != nil {
 		return Result{}, err
 	}
-	if !ok {
-		return Result{}, domain.ErrWindowNotFound.WithMsg("no window matches the window locator")
-	}
-	res, err := c.ui.Find(ctx, win.ID, o.Element.Matches, o.MaxResults, uiFindScanNodes)
-	if err != nil {
-		return Result{}, err
+	if o.Nth != nil {
+		// 数え始めから n 番目までの一致は、走査の打ち切りの前にあるので、見つかったなら取りこぼしは無い。見つからなければ走査の打ち切りだけが取りこぼしの理由。
+		if len(res.Elements) > *o.Nth {
+			res.Elements, res.Truncated = res.Elements[*o.Nth:*o.Nth+1], false
+		} else {
+			res.Elements = nil
+		}
 	}
 	return Result{Found: &res}, nil
 }

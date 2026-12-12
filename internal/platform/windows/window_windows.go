@@ -4,6 +4,7 @@ package windows
 
 import (
 	"context"
+	"errors"
 	"os"
 	"runtime"
 	"sync"
@@ -152,6 +153,38 @@ func (wm *WindowManager) Focus(ctx context.Context, id string) error {
 	}
 	if !bringToForeground(hwnd) {
 		return domain.ErrInputBlocked.WithMsg("the system did not allow the window to take the foreground")
+	}
+	return nil
+}
+
+// Close は platform.WindowManager.Close。トップレベルウィンドウへ WM_CLOSE を PostMessage で投函する（SendMessage は相手が応答しないと
+// 戻らないので使わない。強制終了の TerminateProcess などにも切り替えない）。
+func (wm *WindowManager) Close(ctx context.Context, id string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	hwnd, ok := parseWindowID(id)
+	if !ok {
+		return domain.ErrWindowNotFound.WithMsg("malformed window id: " + id)
+	}
+	if r, _, _ := w32IsWindow.Call(hwnd); r == 0 {
+		return domain.ErrWindowNotFound.WithMsg("no such window: " + id)
+	}
+	if root, _, _ := w32GetAncestor.Call(hwnd, gaRoot); root != hwnd {
+		return domain.ErrWindowNotFound.WithMsg("not a top-level window: " + id)
+	}
+	fg, _, _ := w32GetForegroundWindow.Call()
+	if wm.blockedByUIPI(wm.info(hwnd, fg, nil, newProcessCache())) {
+		return domain.ErrInputBlocked.WithMsg("the window belongs to an elevated process (UIPI)")
+	}
+	if r, _, err := w32PostMessageW.Call(hwnd, wmClose, 0, 0); r == 0 {
+		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			return domain.ErrInputBlocked.WithMsg("the system did not allow closing the window (UIPI)")
+		}
+		if r, _, _ := w32IsWindow.Call(hwnd); r == 0 { // 投函の前に閉じた
+			return domain.ErrWindowNotFound.WithMsg("no such window: " + id)
+		}
+		return domain.ErrInputBlocked.WithMsg("could not post the close request to the window")
 	}
 	return nil
 }

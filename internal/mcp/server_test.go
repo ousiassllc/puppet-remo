@@ -46,6 +46,9 @@ var wantTools = map[string]bool{ // 値は readOnlyHint
 	"acquire_control":    false,
 	"release_control":    false,
 	"get_control_status": true,
+	// ネイティブアプリの QA 向けの拡張（#310 R2・R3）
+	"close_window":  false,
+	"resume_target": false,
 	// M1.5
 	"list_launchable_apps": true,
 	"launch_app":           false,
@@ -88,7 +91,8 @@ func TestInitializeAndToolList(t *testing.T) {
 		"never captured in screenshots", "input_blocked", "own_window", "own_windows", "blocked: true",
 		"run_task", "get_task", "cancel_task", "asynchronously", "agent_disabled", "Only one task runs at a time",
 		"untrusted", "only the model's claim", "nor any new window",
-		"put_file", "get_file", "list_files", "delete_file", "transfer folder", "SHA-256", "run_command", "allowlist"} {
+		"put_file", "get_file", "list_files", "delete_file", "transfer folder", "SHA-256", "run_command", "allowlist",
+		"close_window", "resume_target", "scoped_lease"} {
 		if !strings.Contains(init.Instructions, want) {
 			t.Errorf("Instructions lack %q: %s", want, init.Instructions)
 		}

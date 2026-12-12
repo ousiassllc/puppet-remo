@@ -70,6 +70,10 @@ type fakeControl struct {
 	found     *domain.UIFindResult   // FindUIElement の結果
 	waited    *service.WaitOutcome   // WaitFor の結果
 	acted     *domain.UIActionResult // UIAction の結果
+	// resume は ResumeTarget の結果。resumeWho は ResumeTarget を呼んだ主体の記録。
+	resume    service.TargetStatus
+	resumeErr error
+	resumeWho []domain.Actor
 
 	// apps は LaunchableApps が返す許可リスト（id と表示名だけ）。launchPID は Launch が返すプロセス ID。
 	apps      []domain.AppSummary
@@ -173,14 +177,57 @@ func (f *fakeControl) Do(ctx context.Context, who domain.Actor, op domain.Op) (s
 	return service.Result{}, nil
 }
 
+// fakeWindowPicker は service.WindowPicker の偽物（acquire_control の window_id の解決）。windows にある ID だけが選べる。
+type fakeWindowPicker struct {
+	windows map[string]domain.WindowRef
+	err     error // 非 nil なら Target がこれを返す
+}
+
+func (p *fakeWindowPicker) Candidates(context.Context) ([]domain.PickCandidate, error) {
+	return nil, nil
+}
+
+func (p *fakeWindowPicker) Target(_ context.Context, id string) (domain.WindowRef, error) {
+	if p.err != nil {
+		return domain.WindowRef{}, p.err
+	}
+	ref, ok := p.windows[id]
+	if !ok {
+		return domain.WindowRef{}, domain.ErrWindowNotFound
+	}
+	return ref, nil
+}
+
+// scopedLeases は LeaseManager に、AcquireScoped の記録を足す。束縛そのもの（窓の検査・G の求め方）は service のテストが持つので、
+// ここでは束縛しないリースを取る。
+type scopedLeases struct {
+	service.LeaseManager
+	mu      sync.Mutex
+	targets []domain.WindowRef
+	err     error
+}
+
+func (l *scopedLeases) AcquireScoped(ctx context.Context, who domain.Actor, target domain.WindowRef) (service.Lease, error) {
+	l.mu.Lock()
+	l.targets = append(l.targets, target)
+	l.mu.Unlock()
+	if l.err != nil {
+		return service.Lease{}, l.err
+	}
+	return l.Acquire(ctx, who)
+}
+
 func (f *fakeControl) ReleaseInput() error { return nil }
 
 func (f *fakeControl) VerifyTarget(context.Context, domain.Actor) (service.TargetStatus, error) {
 	return service.TargetStatus{}, nil
 }
 
-func (f *fakeControl) ResumeTarget(context.Context, domain.Actor) (service.TargetStatus, error) {
-	return service.TargetStatus{}, nil
+func (f *fakeControl) ResumeTarget(_ context.Context, who domain.Actor) (service.TargetStatus, error) {
+	f.mu.Lock()
+	f.resumeWho = append(f.resumeWho, who)
+	f.mu.Unlock()
+	return f.resume, f.resumeErr
 }
 
 func (f *fakeControl) GrabGroupFrame(context.Context, domain.WindowRef) (service.GroupFrame, error) {

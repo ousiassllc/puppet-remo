@@ -127,6 +127,8 @@ func (c *control) judgeTargets(ctx context.Context, op domain.Op) ([]domain.Wind
 		}
 	case domain.FocusWindow:
 		return c.windowByID(ctx, o.ID)
+	case domain.CloseWindow:
+		return c.windowByID(ctx, o.ID)
 	case domain.GetUITree:
 		if o.WindowID != "" {
 			return c.windowByID(ctx, o.WindowID)

@@ -12,6 +12,10 @@ import (
 // （domain.PickCandidates）。リース・保持者は問わない閲覧系の操作（キルスイッチ中は拒否）。
 type WindowPicker interface {
 	Candidates(ctx context.Context) ([]domain.PickCandidate, error)
+	// Target は windowID の一覧のウィンドウを、スコープ付きリースの T にする WindowRef で返す（MCP の acquire_control の window_id。#310 R3）。
+	// 一覧にない（自ウィンドウ・無題・関連ウィンドウ・閉じた）は ErrWindowNotFound（detail.reason target_closed。自ウィンドウの存在を明かさない）、
+	// 一覧にあるが選べない（昇格・最小化・検証前の種類）は ErrInputBlocked（detail.reason は束縛が断るのと同じコード）。
+	Target(ctx context.Context, windowID string) (domain.WindowRef, error)
 }
 
 type windowPicker struct {
@@ -22,6 +26,27 @@ type windowPicker struct {
 // NewWindowPicker は WindowPicker を返す。
 func NewWindowPicker(windows platform.WindowManager, kill KillSwitchState) WindowPicker {
 	return &windowPicker{windows: windows, kill: kill}
+}
+
+func (p *windowPicker) Target(ctx context.Context, windowID string) (domain.WindowRef, error) {
+	cands, err := p.Candidates(ctx)
+	if err != nil {
+		return domain.WindowRef{}, err
+	}
+	for _, c := range cands {
+		if c.Window.ID != windowID {
+			continue
+		}
+		if !c.Selectable() {
+			return domain.WindowRef{}, domain.ErrInputBlocked.
+				WithMsg("the window cannot be selected: "+string(c.Reason)).
+				WithDetail("reason", string(c.Reason))
+		}
+		return c.Ref, nil
+	}
+	return domain.WindowRef{}, domain.ErrWindowNotFound.
+		WithMsg("the window is not available").
+		WithDetail("reason", string(domain.ReasonTargetClosed))
 }
 
 func (p *windowPicker) Candidates(ctx context.Context) ([]domain.PickCandidate, error) {

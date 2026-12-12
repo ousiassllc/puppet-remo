@@ -27,6 +27,7 @@ type FakeWindows struct {
 	windows   []domain.WindowInfo
 	children  map[string][]FakeChild // 最上位の ID → 子（前面が先）
 	focusLeaf map[string]domain.LeafRef
+	keepOpen  map[string]bool // Close を受けても閉じないウィンドウ（保存の確認で拒否するアプリ。SetKeepOpenOnClose）
 }
 
 // NewFakeWindows は windows（z 順の先頭が最上位）を持つ偽のウィンドウ管理を返す。
@@ -222,6 +223,37 @@ func (f *FakeWindows) Foreground() (domain.FocusInfo, error) {
 		leaf = domain.LeafOf(w)
 	}
 	return domain.FocusInfo{Foreground: w, FocusLeaf: leaf}, nil
+}
+
+// SetKeepOpenOnClose は id のウィンドウが Close を受けても閉じない（アプリが閉じる要求を拒否・遅延する）ようにする。
+func (f *FakeWindows) SetKeepOpenOnClose(id string, keep bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.keepOpen == nil {
+		f.keepOpen = make(map[string]bool)
+	}
+	f.keepOpen[id] = keep
+}
+
+// Close は id のウィンドウに閉じる要求を投函する。通常は即座に閉じた（一覧から消えた）ことにするが、SetKeepOpenOnClose したものは残る。
+// 昇格ウィンドウは ErrInputBlocked（UIPI。こちらは昇格していない前提）、なければ ErrWindowNotFound。
+func (f *FakeWindows) Close(ctx context.Context, id string) error {
+	if err := f.enter(ctx, "Close", id); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	i := slices.IndexFunc(f.windows, func(w domain.WindowInfo) bool { return w.ID == id })
+	if i < 0 {
+		return domain.ErrWindowNotFound.WithMsg("no window " + id)
+	}
+	if f.windows[i].Elevated {
+		return domain.ErrInputBlocked.WithMsg("the window belongs to an elevated process (UIPI)")
+	}
+	if !f.keepOpen[id] {
+		f.removeLocked(id)
+	}
+	return nil
 }
 
 // Focus は id のウィンドウを前面（z 順の先頭）にし、最小化を解く。
