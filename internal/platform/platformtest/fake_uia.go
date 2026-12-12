@@ -127,7 +127,72 @@ func elementInfoOf(n domain.UINode) domain.UIElementInfo {
 	return domain.UIElementInfo{
 		ID: n.ID, ControlType: n.Role, Name: n.Name, AutomationID: n.AutomationID, ClassName: n.ClassName,
 		Rect: n.Rect, Enabled: n.Enabled, Offscreen: n.Offscreen, Patterns: slices.Clone(n.Patterns),
+		Value: n.Value, ValueRedacted: n.ValueRedacted,
 	}
+}
+
+// locate は ref の要素の窓と、その木の中の節点（枝ごと）を返す。ウィンドウが無い・PID が違う・木に ID の要素が無いときは ErrStaleElement。
+func (f *FakeUIAutomation) locate(ref domain.ElementRef) (domain.WindowInfo, domain.UINode, error) {
+	w, ok := f.windows.find(ref.WindowID())
+	id := ref.String()
+	if !ok || w.PID != ref.PID || id == "" {
+		return domain.WindowInfo{}, domain.UINode{}, domain.ErrStaleElement
+	}
+	for _, n := range bfs(f.treeOf(w)) {
+		if n.ID == id {
+			return w, n, nil
+		}
+	}
+	return domain.WindowInfo{}, domain.UINode{}, domain.ErrStaleElement
+}
+
+// Subtree は platform.UIAutomation.Subtree。
+func (f *FakeUIAutomation) Subtree(ctx context.Context, ref domain.ElementRef, maxDepth, maxNodes int) (domain.UINode, error) {
+	if err := f.enter(ctx, "Subtree", ref.String(), maxDepth, maxNodes); err != nil {
+		return domain.UINode{}, err
+	}
+	if maxDepth < 1 || maxNodes < 1 {
+		return domain.UINode{}, domain.ErrInvalidArgument.WithMsg("maxDepth and maxNodes must be at least 1")
+	}
+	_, node, err := f.locate(ref)
+	if err != nil {
+		return domain.UINode{}, err
+	}
+	budget := maxNodes - 1
+	return pruneTree(node, 0, maxDepth, &budget), nil
+}
+
+// FindWithin は platform.UIAutomation.FindWithin。根の要素自身は結果に含めない。
+func (f *FakeUIAutomation) FindWithin(ctx context.Context, within domain.ElementRef, match func(domain.UIElementInfo) bool, maxResults, maxNodes int) (domain.UIFindResult, error) {
+	if err := f.enter(ctx, "FindWithin", within.String(), maxResults, maxNodes); err != nil {
+		return domain.UIFindResult{}, err
+	}
+	if maxResults < 1 || maxNodes < 1 {
+		return domain.UIFindResult{}, domain.ErrInvalidArgument.WithMsg("maxResults and maxNodes must be at least 1")
+	}
+	w, node, err := f.locate(within)
+	if err != nil {
+		return domain.UIFindResult{}, err
+	}
+	all := bfs(node)
+	res := domain.UIFindResult{Window: w}
+	if len(all) > maxNodes {
+		all, res.Truncated = all[:maxNodes], true
+	}
+	for _, n := range all[1:] {
+		info := elementInfoOf(n)
+		probe := info
+		probe.ID = ""
+		if !match(probe) {
+			continue
+		}
+		if len(res.Elements) == maxResults {
+			res.Truncated = true
+			break
+		}
+		res.Elements = append(res.Elements, info)
+	}
+	return res, nil
 }
 
 // Find は platform.UIAutomation.Find。木は SetTree で設定したもの（未設定なら根だけ）。

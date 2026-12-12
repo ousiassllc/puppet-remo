@@ -397,8 +397,16 @@ func (a *App) build(ctx context.Context) error {
 		return fmt.Errorf("authz: %w", err)
 	}
 
+	windowPicker := service.NewWindowPicker(p.Windows, killMgr)
+	// 入力スコープ（acquire_control の window_id・resume_target）は、対象グループを PrintWindow で撮れる構成（platform.GroupCapturer）のときだけ MCP に出す。
+	// 撮れない構成では、対象の窓へ束縛しても入力の前の撮影の確認で止まるだけなので、最初から使えないと capabilities で知らせる。
+	var scopedWindows service.WindowPicker
+	if _, ok := p.Capturer.(platform.GroupCapturer); ok {
+		scopedWindows = windowPicker
+	}
 	a.mcp, err = mcp.New(mcp.Config{
 		Control: control, Leases: a.leases, Audit: audit, Agent: a.agent, Files: files, Commands: commands, HostInput: a.hostPause, Version: cfg.Version, Logger: a.log,
+		ScopedWindows: scopedWindows,
 		// 連鎖（web/middleware）が認証した主体を MCP サーバーへ渡す。mcp は web を import できない。
 		Principal:        func(r *http.Request) (service.Principal, bool) { return middleware.PrincipalFrom(r.Context()) },
 		OnSessionsChange: func() { a.bus.Publish(service.Event{Topic: service.TopicSessions}) },
@@ -482,7 +490,7 @@ func (a *App) build(ctx context.Context) error {
 	}
 	a.web, err = webremote.New(webremote.Deps{
 		Sessions: a.viewers, Leases: a.leases, Control: control, Settings: a.settings, Tasks: a.tasks, Clock: cfg.Clock, Logger: a.log,
-		Windows: service.NewWindowPicker(p.Windows, killMgr),
+		Windows: windowPicker,
 	})
 	if err != nil {
 		return fmt.Errorf("web ui: %w", err)

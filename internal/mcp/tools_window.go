@@ -31,6 +31,10 @@ type focusWindowIn struct {
 	ID string `json:"id" jsonschema:"window id from list_windows"`
 }
 
+type closeWindowIn struct {
+	WindowID string `json:"window_id" jsonschema:"window id from list_windows"`
+}
+
 type clipboardWriteIn struct {
 	Text string `json:"text" jsonschema:"text to put on the clipboard, up to 1 MiB"`
 }
@@ -40,9 +44,10 @@ type clipboardBody struct {
 }
 
 type uiTreeIn struct {
-	WindowID string `json:"window_id,omitempty" jsonschema:"window id from list_windows (default: the foreground window)"`
-	MaxDepth int    `json:"max_depth,omitempty" jsonschema:"maximum tree depth (default 5, at most 20)"`
-	MaxNodes int    `json:"max_nodes,omitempty" jsonschema:"maximum number of nodes (default 500, at most 5000)"`
+	WindowID  string `json:"window_id,omitempty" jsonschema:"window id from list_windows (default: the foreground window). Omit it when element_id is given"`
+	ElementID string `json:"element_id,omitempty" jsonschema:"element id (id) from get_ui_tree, find_ui_element or wait_for: read only the subtree rooted at that element, in its window"`
+	MaxDepth  int    `json:"max_depth,omitempty" jsonschema:"maximum tree depth, counted from the root of the returned tree (default 5, at most 20)"`
+	MaxNodes  int    `json:"max_nodes,omitempty" jsonschema:"maximum number of nodes (default 500, at most 5000)"`
 }
 
 type uiNodeBody struct {
@@ -97,6 +102,18 @@ func (s *Server) addWindowTools() {
 			return s.do(ctx, who, domain.FocusWindow{ID: in.ID})
 		})
 
+	addTool(s, "close_window",
+		"Ask a top-level window to close gently (like its close button; WM_CLOSE), by window_id from list_windows. "+
+			"It never ends the process and never touches other windows, even of the same app or with the same process name. "+
+			"It returns once the request is posted, not when the window is gone: the app may ask to save first or refuse, so confirm with wait_for (state disappear) or list_windows, "+
+			"and answer a dialog it opens with the normal tools. "+
+			"Errors: window_not_found, input_blocked (own_window: a puppet-remo window; elevated_window: the app is elevated so the request cannot reach it), "+
+			"outside_target_group when the lease is bound to another window. "+
+			"Needs the control lease (acquired implicitly), is stopped by the kill switch, and is audited. It does not move the mouse or the keyboard focus and is not paused while the host person is using the mouse or keyboard.",
+		false, func(ctx context.Context, who domain.Actor, in closeWindowIn) (toolResult, error) {
+			return s.do(ctx, who, domain.CloseWindow{ID: in.WindowID})
+		})
+
 	addTool(s, "clipboard_read",
 		"Read the clipboard text (up to 1 MiB; empty when the clipboard holds no text). Needs the control lease (acquired implicitly).",
 		true, func(ctx context.Context, who domain.Actor, _ noArgs) (toolResult, error) {
@@ -115,9 +132,11 @@ func (s *Server) addWindowTools() {
 	addTool(s, "get_ui_tree",
 		"Read the UI Automation tree of a window. rect is in scaled coordinates; password fields have value_redacted instead of value. "+
 			"Each node has id (an element id, the same format find_ui_element returns), control_type, automation_id, class_name and patterns (supported UI Automation patterns). "+
+			"With element_id, only the subtree rooted at that element is returned (the element is the root, depth 0; its window is the target, so window_id is not needed): "+
+			"use it to read one part of a big window with a deeper max_depth. stale_element means the element or its window is gone. "+
 			"Needs the control lease (acquired implicitly).",
 		true, func(ctx context.Context, who domain.Actor, in uiTreeIn) (toolResult, error) {
-			res, err := s.control.Do(ctx, who, domain.GetUITree{WindowID: in.WindowID, MaxDepth: in.MaxDepth, MaxNodes: in.MaxNodes})
+			res, err := s.control.Do(ctx, who, domain.GetUITree{WindowID: in.WindowID, ElementID: in.ElementID, MaxDepth: in.MaxDepth, MaxNodes: in.MaxNodes})
 			if err != nil {
 				return toolResult{}, err
 			}
@@ -128,10 +147,13 @@ func (s *Server) addWindowTools() {
 			if err != nil {
 				return toolResult{}, err
 			}
-			win := s.treeWindow(ctx, in.WindowID)
+			id := in.WindowID
+			if ref, err := domain.ParseElementRef(in.ElementID); err == nil {
+				id = ref.WindowID() // Control.Do が検査済み。部分木の窓は要素の窓
+			}
+			win := s.treeWindow(ctx, id)
 			monitor := conv.monitorOf(win, res.Tree.Rect)
 			root, truncated := conv.node(monitor, *res.Tree)
-			id := in.WindowID
 			if id == "" {
 				id = win.ID
 			}

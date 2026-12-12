@@ -23,7 +23,10 @@ type findUIElementIn struct {
 	AutomationID string `json:"automation_id,omitempty" jsonschema:"element AutomationId (exact match)"`
 	ControlType  string `json:"control_type,omitempty" jsonschema:"element ControlType name such as Button, Edit, CheckBox"`
 	Match        string `json:"match,omitempty" jsonschema:"how title and name are compared: exact (default) or contains"`
-	MaxResults   int    `json:"max_results,omitempty" jsonschema:"maximum number of elements to return (default 20, at most 100)"`
+	MaxResults   int    `json:"max_results,omitempty" jsonschema:"maximum number of elements to return (default 20, at most 100). Not allowed with nth"`
+	// Within と Nth は find_ui_element だけの項目（wait_for の入力は waitForIn）。
+	Within string `json:"within,omitempty" jsonschema:"element id of an ancestor: search only inside it (its descendants, not itself). The window is the ancestor's window, so omit title and process_name (window_id, if given, must be the same window)"`
+	Nth    *int   `json:"nth,omitempty" jsonschema:"return only the nth match (0 is the first), counted shallowest first, instead of a list; no element is returned when there are fewer matches. Not allowed with max_results"`
 }
 
 type waitForIn struct {
@@ -52,6 +55,9 @@ type uiElementBody struct {
 	// Visible は画面外でなく、矩形がモニター上にあるか。
 	Visible  bool     `json:"visible"`
 	Patterns []string `json:"patterns"`
+	// Value・ValueRedacted は find_ui_element の結果だけに入る（wait_for・ui_action の要素には入れない）。パスワード欄は Value を空（省略）にして ValueRedacted を立てる。
+	Value         string `json:"value,omitempty"`
+	ValueRedacted bool   `json:"value_redacted,omitempty"`
 }
 
 type findUIElementBody struct {
@@ -136,8 +142,8 @@ func windowBodiesOf(conv converter, ws []domain.WindowInfo) []windowBody {
 	return out
 }
 
-// uiElementBodiesOf は要素を、window のモニターの縮小座標にする。
-func uiElementBodiesOf(conv converter, window domain.WindowInfo, elems []domain.UIElementInfo) []uiElementBody {
+// uiElementBodiesOf は要素を、window のモニターの縮小座標にする。withValue が true のときだけ値（パスワード欄は value_redacted）を入れる。
+func uiElementBodiesOf(conv converter, window domain.WindowInfo, elems []domain.UIElementInfo, withValue bool) []uiElementBody {
 	out := make([]uiElementBody, 0, len(elems))
 	for _, e := range elems {
 		rect := conv.rect(window.Monitor, e.Rect)
@@ -145,7 +151,7 @@ func uiElementBodiesOf(conv converter, window domain.WindowInfo, elems []domain.
 		if patterns == nil {
 			patterns = []string{}
 		}
-		out = append(out, uiElementBody{
+		body := uiElementBody{
 			ID:           e.ID,
 			ControlType:  e.ControlType,
 			Name:         e.Name,
@@ -156,7 +162,14 @@ func uiElementBodiesOf(conv converter, window domain.WindowInfo, elems []domain.
 			Offscreen:    e.Offscreen,
 			Visible:      !e.Offscreen && rect.Width > 0 && rect.Height > 0,
 			Patterns:     patterns,
-		})
+		}
+		if withValue {
+			body.ValueRedacted = e.ValueRedacted
+			if !e.ValueRedacted {
+				body.Value = e.Value
+			}
+		}
+		out = append(out, body)
 	}
 	return out
 }
@@ -184,11 +197,14 @@ func (s *Server) addUIATools() {
 	addTool(s, "find_ui_element",
 		"Find UI elements in a window with UI Automation, by name, automation_id and/or control_type (all given must match). "+
 			"Returns up to max_results elements (shallowest first) with id (the same element id get_ui_tree returns), control_type, name, automation_id, class_name, "+
-			"rect (scaled coordinates), enabled, offscreen, visible and the supported patterns (Invoke, Value, Toggle, SelectionItem, ExpandCollapse, Scroll, ScrollItem, RangeValue, Window, Text, Selection). "+
+			"rect (scaled coordinates), enabled, offscreen, visible, the supported patterns (Invoke, Value, Toggle, SelectionItem, ExpandCollapse, Scroll, ScrollItem, RangeValue, Window, Text, Selection) "+
+			"and value (the Value pattern's text; omitted when empty or unsupported). Password fields never return their value: they carry value_redacted: true (with rect) instead. "+
+			"To get exactly one element, narrow by within (an ancestor's element id: search only below it) and/or nth (return only the nth match, 0 is the first, counted shallowest first; "+
+			"no element when there are fewer matches); nth cannot be combined with max_results. "+
 			"An element id stops working (stale_element) once the element or its window is gone. Read-only: no input is sent. "+
 			locatorDoc+" Needs the control lease (acquired implicitly).",
 		true, func(ctx context.Context, who domain.Actor, in findUIElementIn) (toolResult, error) {
-			res, err := s.control.Do(ctx, who, domain.FindUIElement{Window: in.window(), Element: in.element(), MaxResults: in.MaxResults})
+			res, err := s.control.Do(ctx, who, domain.FindUIElement{Window: in.window(), Element: in.element(), Within: in.Within, Nth: in.Nth, MaxResults: in.MaxResults})
 			if err != nil {
 				return toolResult{}, err
 			}
@@ -202,7 +218,7 @@ func (s *Server) addUIATools() {
 			return toolResult{Structured: findUIElementBody{
 				Window:    windowBodyOf(conv, res.Found.Window),
 				Truncated: res.Found.Truncated,
-				Elements:  uiElementBodiesOf(conv, res.Found.Window, res.Found.Elements),
+				Elements:  uiElementBodiesOf(conv, res.Found.Window, res.Found.Elements, true),
 			}}, nil
 		})
 
@@ -254,7 +270,7 @@ func (s *Server) addUIATools() {
 			if err != nil {
 				return toolResult{}, err
 			}
-			el := uiElementBodiesOf(conv, res.Acted.Window, []domain.UIElementInfo{res.Acted.Element})[0]
+			el := uiElementBodiesOf(conv, res.Acted.Window, []domain.UIElementInfo{res.Acted.Element}, false)[0]
 			return toolResult{Structured: uiActionBody{OK: true, Action: string(op.Kind), Element: el, Changed: res.Acted.Changed, State: res.Acted.State}}, nil
 		})
 }
@@ -274,7 +290,7 @@ func waitForBodyOf(conv converter, state, target string, w service.WaitOutcome) 
 		b := windowBodyOf(conv, window)
 		out.Window = &b
 	}
-	elements := uiElementBodiesOf(conv, window, w.Elements)
+	elements := uiElementBodiesOf(conv, window, w.Elements, false)
 	if w.Satisfied {
 		if len(elements) > 0 {
 			out.Elements = elements

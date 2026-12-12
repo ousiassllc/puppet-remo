@@ -116,6 +116,10 @@ func (c *control) plan(ctx context.Context, op domain.Op) (plan, error) {
 		if o.ID == "" {
 			return plan{}, domain.ErrInvalidArgument.WithMsg("window id is required")
 		}
+	case domain.CloseWindow:
+		if o.ID == "" {
+			return plan{}, domain.ErrInvalidArgument.WithMsg("window id is required")
+		}
 	case domain.ClipboardRead:
 	case domain.ClipboardWrite:
 		if len(o.Text) > maxClipboardBytes {
@@ -133,6 +137,17 @@ func (c *control) plan(ctx context.Context, op domain.Op) (plan, error) {
 		}
 		if o.MaxNodes == 0 {
 			o.MaxNodes = defaultUITreeNodes
+		}
+		if o.ElementID != "" {
+			// 部分木の根の要素のウィンドウが対象（InputGuard・Judge・スコープの検査は WindowID で見る）。window_id は、あれば要素のウィンドウと同じであること。
+			ref, err := domain.ParseElementRef(o.ElementID)
+			if err != nil {
+				return plan{}, err
+			}
+			if o.WindowID != "" && o.WindowID != ref.WindowID() {
+				return plan{}, domain.ErrInvalidArgument.WithMsg("window_id does not match the window of element_id (omit window_id)")
+			}
+			o.WindowID = ref.WindowID()
 		}
 		return plan{op: o}, nil
 	case domain.FindUIElement:
@@ -271,7 +286,7 @@ func (c *control) execute(ctx context.Context, p plan, sr *scopeRun) (Result, er
 			return Result{}, err
 		}
 		defer unlock()
-	case domain.FocusWindow:
+	case domain.FocusWindow, domain.CloseWindow:
 		if sr != nil {
 			unlock, err := c.lockInput(ctx)
 			if err != nil {
@@ -370,6 +385,12 @@ func (c *control) execute(ctx context.Context, p plan, sr *scopeRun) (Result, er
 			return Result{}, err
 		}
 		return Result{}, c.windows.Focus(ctx, o.ID)
+	case domain.CloseWindow:
+		// スコープ付きのリースは、閉じる窓が対象グループ G のメンバーであること（FocusWindow と同じ）。
+		if err := verify(scopeCheck{focusID: o.ID}); err != nil {
+			return Result{}, err
+		}
+		return Result{}, c.windows.Close(ctx, o.ID)
 	case domain.ClipboardRead:
 		text, err := c.clipboard.ReadText(ctx)
 		return Result{Text: truncateUTF8(text, maxClipboardBytes)}, err
@@ -379,7 +400,19 @@ func (c *control) execute(ctx context.Context, p plan, sr *scopeRun) (Result, er
 		}
 		return Result{}, c.clipboard.WriteText(ctx, o.Text)
 	case domain.GetUITree:
-		tree, err := c.ui.Tree(ctx, o.WindowID, o.MaxDepth, o.MaxNodes)
+		var (
+			tree domain.UINode
+			err  error
+		)
+		if o.ElementID != "" {
+			var ref domain.ElementRef
+			if ref, err = domain.ParseElementRef(o.ElementID); err != nil {
+				return Result{}, err
+			}
+			tree, err = c.ui.Subtree(ctx, ref, o.MaxDepth, o.MaxNodes)
+		} else {
+			tree, err = c.ui.Tree(ctx, o.WindowID, o.MaxDepth, o.MaxNodes)
+		}
 		if err != nil {
 			return Result{}, err
 		}
@@ -449,15 +482,27 @@ func describeOp(op domain.Op, res Result) (tool string, args map[string]any) {
 		return "type", map[string]any{"text_len": utf8.RuneCountInString(o.Text)}
 	case domain.FocusWindow:
 		return "focus_window", map[string]any{"id": o.ID}
+	case domain.CloseWindow:
+		return "close_window", map[string]any{"window_id": o.ID}
 	case domain.ClipboardRead:
 		return "clipboard_read", map[string]any{"text_len": utf8.RuneCountInString(res.Text)}
 	case domain.ClipboardWrite:
 		return "clipboard_write", map[string]any{"text_len": utf8.RuneCountInString(o.Text)}
 	case domain.GetUITree:
-		return "get_ui_tree", map[string]any{"window_id": o.WindowID, "max_depth": o.MaxDepth, "max_nodes": o.MaxNodes}
+		args = map[string]any{"window_id": o.WindowID, "max_depth": o.MaxDepth, "max_nodes": o.MaxNodes}
+		if o.ElementID != "" {
+			args["element_id"] = auditShort(o.ElementID)
+		}
+		return "get_ui_tree", args
 	case domain.FindUIElement:
 		args = locatorArgs(o.Window, &o.Element)
 		args["max_results"] = o.MaxResults
+		if o.Within != "" {
+			args["within"] = auditShort(o.Within)
+		}
+		if o.Nth != nil {
+			args["nth"] = *o.Nth
+		}
 		if res.Found != nil {
 			args["count"] = len(res.Found.Elements)
 		}

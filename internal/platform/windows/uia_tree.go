@@ -158,9 +158,10 @@ func uiaTreeAt(nodes []uiaWalked, i int, ids uiaIDMaker) domain.UINode {
 	return n
 }
 
-// uiaElementInfo は要素のプロパティを domain.UIElementInfo にする（ID は呼び出し側が付ける）。値・テキスト本文は含めない。
+// uiaElementInfo は要素のプロパティを domain.UIElementInfo にする（ID は呼び出し側が付ける）。
+// パスワード欄は Value を空にして ValueRedacted を立てる（uiaTreeAt と同じ）。
 func uiaElementInfo(p uiaProps) domain.UIElementInfo {
-	return domain.UIElementInfo{
+	info := domain.UIElementInfo{
 		ControlType:  uiaRoleName(p.ControlType),
 		Name:         p.Name,
 		AutomationID: p.AutomationID,
@@ -170,6 +171,12 @@ func uiaElementInfo(p uiaProps) domain.UIElementInfo {
 		Offscreen:    p.Offscreen,
 		Patterns:     slices.Clone(p.Patterns),
 	}
+	if p.IsPassword {
+		info.ValueRedacted = true
+	} else {
+		info.Value = p.Value
+	}
+	return info
 }
 
 // uiaSnapshotFromWalked は走査結果を文書順（先行順）の要素列とハッシュにする。

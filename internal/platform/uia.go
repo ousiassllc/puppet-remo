@@ -14,6 +14,10 @@ type UIAutomation interface {
 	// 総数が maxNodes を超える節点は返さない（打ち切った節点は Truncated）。
 	// パスワード欄は Value を空にして ValueRedacted を立てる。
 	Tree(ctx context.Context, windowID string, maxDepth, maxNodes int) (domain.UINode, error)
+	// Subtree は要素 ID（domain.ElementRef）の要素を根にした部分木を返す（#310 R1。get_ui_tree の element_id）。根の深さを 0 とし、
+	// 上限と ValueRedacted は Tree と同じ。要素の特定は Resolve と同じ（ウィンドウが無い・HWND が別のプロセスのものになった・要素が無い、のいずれも
+	// domain.ErrStaleElement）。上限が 1 未満なら ErrInvalidArgument。
+	Subtree(ctx context.Context, ref domain.ElementRef, maxDepth, maxNodes int) (domain.UINode, error)
 	// Snapshot は高速パスの候補表の入力。1 回の呼び出しで 1 つの整合したスナップショットを返す。
 	// 要素の値・テキスト本文は返さない（名前と値が同一かの真偽だけ）。maxNodes を超えたら Truncated。
 	Snapshot(ctx context.Context, windowID string, maxNodes int) (domain.UISnapshot, error)
@@ -21,6 +25,9 @@ type UIAutomation interface {
 	// match には ID を空にした要素を渡す（結果の要素には ID を付ける。RuntimeId を取れない要素は ID が空）。要素の値・テキスト本文は渡さない。
 	// 上限が 1 未満なら ErrInvalidArgument、存在しない windowID は ErrWindowNotFound。
 	Find(ctx context.Context, windowID string, match func(domain.UIElementInfo) bool, maxResults, maxNodes int) (domain.UIFindResult, error)
+	// FindWithin は Find と同じだが、要素 ID（domain.ElementRef）の要素の子孫（要素自身を除く）の中だけを探す（#310 R1。find_ui_element の within）。
+	// 対象のウィンドウは要素のもの。要素の特定は Resolve と同じ（見つからなければ ErrStaleElement）。結果の Window は要素のウィンドウ。
+	FindWithin(ctx context.Context, within domain.ElementRef, match func(domain.UIElementInfo) bool, maxResults, maxNodes int) (domain.UIFindResult, error)
 	// Resolve は要素 ID（domain.ElementRef）を生きた要素へ引き直す（#267。#268 の操作が、操作の直前に使う）。
 	// ウィンドウが無い・HWND が別のプロセスのものになった・要素が無い、のいずれも domain.ErrStaleElement（古い ID が別の要素に当たってはならない）。
 	Resolve(ctx context.Context, ref domain.ElementRef) (domain.UIElementInfo, error)

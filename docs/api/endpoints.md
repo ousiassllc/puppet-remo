@@ -150,13 +150,15 @@ SDK の localhost 向け保護には依存せず、自前の Host / Origin 検�
 | `wait` | FR-M10 | 不要 | ro |
 | `list_windows` | FR-M11 | 不要 | ro |
 | `focus_window` | FR-M12 | 必要 | |
+| `close_window` | FR-M33 | 必要 | ウィンドウ 1 枚を穏やかに閉じる（WM_CLOSE 相当。プロセスは終了しない。#310 R2） |
 | `clipboard_read` | FR-M13 | 必要 | ro |
 | `clipboard_write` | FR-M13 | 必要 | |
-| `get_ui_tree` | FR-M14 | 必要 | ro |
-| `find_ui_element` | FR-M28 | 必要 | ro。UI 要素を名前・AutomationId・ControlType で探す（#267） |
+| `get_ui_tree` | FR-M14 | 必要 | ro。`element_id` で部分木だけを取れる（#310 R1） |
+| `find_ui_element` | FR-M28 | 必要 | ro。UI 要素を名前・AutomationId・ControlType で探す（#267）。`within`・`nth` で 1 件に絞り、値も返す（#310 R1） |
 | `wait_for` | FR-M29 | 必要 | ro。ウィンドウ・UI 要素が現れる・消えるまで待つ（#266） |
 | `ui_action` | FR-M31 | 必要 | UI 要素を UI Automation のパターン（Invoke・Value・Toggle・SelectionItem・ExpandCollapse・ScrollItem・RangeValue）で操作する。カーソル・フォーカスを動かさない（#268・#278） |
-| `acquire_control` / `release_control` / `get_control_status` | FR-M15 | 不要 | `get_control_status` は ro |
+| `acquire_control` / `release_control` / `get_control_status` | FR-M15 | 不要 | `get_control_status` は ro。`acquire_control` は `window_id` でリースをウィンドウ 1 枚に束縛できる（FR-L09〜L14。#310 R3） |
+| `resume_target` | FR-L12 | 保持者のみ（暗黙には取らない） | 停止（`halted`）したスコープ付きのリースの明示的な再開（#310 R3） |
 | `list_launchable_apps` | FR-M18 | 不要 | ro。起動の方式 `mode` と登録済みのアプリを返す |
 | `launch_app` | FR-M19 | 必要 | `app_id` か `path`（`path` はブラックリスト方式のときだけ） |
 | `put_file` / `get_file` / `list_files` / `delete_file` | FR-M27 | 必要 | `get_file`・`list_files` は ro。ホストが決めた置き場所の中だけ |
@@ -253,6 +255,20 @@ SDK の localhost 向け保護には依存せず、自前の Host / Origin 検�
 
 **`focus_window`**: `id`\*。存在しなければ `window_not_found`。
 
+**`close_window`**（FR-M33。#310 R2）
+
+| 引数 | 型 | 説明 |
+|------|----|------|
+| `window_id`\* | string | `list_windows` の `id`（HWND の 10 進） |
+
+出力: `{ "ok": true }`。ウィンドウに「閉じてください」の要求（WM_CLOSE 相当。閉じるボタンと同じ）を**投函して返る**。閉じたことは待たない（アプリが保存の確認を出す・拒否することがある）ので、`wait_for`（`state: disappear`）か `list_windows` で確かめ、確認のダイアログが出たら通常のツールで答える。
+
+- **対象はその 1 枚だけ**。プロセスの強制終了・プロセス名での一括終了（`taskkill /IM` 相当）・同じアプリの別のウィンドウへの要求は一切しない。人が使っている同名のアプリの別ウィンドウは巻き込まない。
+- **入力と同じ検査**: キルスイッチ → リース（未保持は暗黙に取得）→ 引数 → InputGuard（自ウィンドウ〔クリックスルーのオーバーレイを含む〕・昇格ウィンドウは `input_blocked`。`detail.reason` は `own_window` / `elevated_window`。この場合は何も投函しない）→ 実行。スコープ付きのリースは、ウィンドウが対象グループの外なら `input_blocked`（`outside_target_group`。その操作だけの拒否で、リースは停止しない）。存在しない・トップレベルでない `window_id` は `window_not_found`。
+- カーソルもキーボードフォーカスも動かさず、前面にもしない。ホストの実入力による一時停止（FR-M30。`input_paused`）の対象ではない。
+- **監査**: `tool.close_window` を 1 行（Control が記録）。`detail` は `window_id` だけ（タイトルは記録しない）。成功すれば画面を変える操作として、サムネイルの対象になる（スコープ付きのリースでは撮らない。FR-L14）。
+- エラー: `window_not_found`・`input_blocked`・`invalid_argument`（`window_id` が空）・`kill_switch_active`・`lease_held_by_other`・`lease_required`・`lease_revoked`・`approval_denied`・`approval_timeout`。
+
 **`clipboard_read`**: 入力なし。出力 `{ "text": "…" }`（1 MiB まで。テキスト以外は空文字）。**`clipboard_write`**: `text`\*（1 MiB まで）。
 
 **`get_ui_tree`**
@@ -262,6 +278,8 @@ SDK の localhost 向け保護には依存せず、自前の Host / Origin 検�
 | `window_id` | string | 対象ウィンドウ（省略時は前面のウィンドウ） |
 | `max_depth` | integer | 既定 5、最大 20（超えると `invalid_argument`） |
 | `max_nodes` | integer | 既定 500、最大 5000（超えると `invalid_argument`） |
+
+`element_id`（#310 R1）を指定すると、**その要素を根にした部分木だけ**を返す（根が深さ 0。`max_depth`・`max_nodes` は部分木の根から数える）。要素のウィンドウが対象になるので `window_id` は要らない（指定するなら要素のウィンドウと同じ。違えば `invalid_argument`）。要素 ID が不正なら `invalid_argument`、要素・ウィンドウがもう無ければ `stale_element`。窓全体を読まずに画面の一部だけを深く読むのに使う。出力の `window_id` は要素のウィンドウ。パスワード欄の扱い（`value_redacted`）・検査・監査（`detail.element_id`）は窓全体のときと同じ。
 
 出力: `{ "window_id": "…", "truncated": false, "root": { "id": "uie:…", "role": "Window", "control_type": "Window", "name": "…", "automation_id": "…", "class_name": "…", "patterns": ["Window"], "value": "…", "rect": {…}, "enabled": true, "offscreen": false, "children": [ … ] } }`。`rect` は縮小座標。パスワード欄は `value` を含めず `"value_redacted": true` にする。`id` は**要素 ID**（`find_ui_element` の `id` と同じ形式 `uie:<HWND>:<PID>:<RuntimeId>`。UI Automation が RuntimeId を返さない要素は空文字列）で、`stale_element` の検査つきで要素を引き直す道具の引数に使う。`control_type` は `role` と同じ値、`patterns` は対応パターン（無ければ `[]`）。
 
@@ -277,6 +295,10 @@ SDK の localhost 向け保護には依存せず、自前の Host / Origin 検�
 | `control_type` | string | 要素の ControlType の名前（`Button`・`Edit`・`CheckBox` など。大文字小文字を区別しない。不明な名前は `invalid_argument`） |
 | `match` | `"exact"` \| `"contains"` | `title` と `name` の比較。既定 `exact`（大文字小文字を区別する完全一致）。`contains` は大文字小文字を区別しない部分一致 |
 | `max_results` | integer | 既定 20、最大 100（超えると `invalid_argument`） |
+| `within` | string | 祖先の要素 ID（`find_ui_element`・`get_ui_tree`・`wait_for` が返した `id`）。その**子孫**（要素自身を除く）の中だけを探す。要素のウィンドウが探す窓になるので、`title`・`process_name` は併用できず、`window_id` は要素のウィンドウと同じでなければならない（違えば `invalid_argument`）。要素・ウィンドウがもう無ければ `stale_element`（#310 R1） |
+| `nth` | integer | 一致を**浅い階層から数えた** n 番目（**0 が先頭**）の 1 件だけを返す（0〜99。範囲外は `invalid_argument`）。一致が足りなければ `elements` は空（エラーではない）。`max_results` とは併用できない（`invalid_argument`）。`within` と組み合わせると、その祖先の中での n 番目（#310 R1） |
+
+**値と伏せ字（#310 R1）**: `elements` の各要素に、Value パターンの値を `value`（空・非対応は省略）で返す。**パスワード欄は値を返さず**、`"value_redacted": true` と `rect` を返す（`get_ui_tree` と同じ。`value` キーは出ない）。`wait_for`・`ui_action` の要素には値を出さない（値を返すのは `find_ui_element` と `get_ui_tree` だけ）。**同名の要素を一意に絞る**には、`automation_id` を第一にし、無ければ `control_type`＋`name` に `within`（祖先）と `nth`（順番）を足す。`nth` を使わず複数返った結果を、呼び出し側が「一意でない」と見なして失敗にしてもよい（先頭を黙って選ばない）。
 
 ウィンドウの項目が無ければ前面のウィンドウ。複数のウィンドウに合えば Z オーダーの最上位（自ウィンドウは `title`・`process_name` では選ばれない）。`name`・`automation_id`・`control_type` の**どれか 1 つは必須**（無ければ `invalid_argument`）で、指定した項目はすべて満たす要素が合う。
 
@@ -326,7 +348,13 @@ SDK の localhost 向け保護には依存せず、自前の Host / Origin 検�
 |--------|------|
 | `acquire_control` | `get_control_status` と同じ（成功すると `held`）。承認が必要でなければ `idle → held`。承認が必要な場合（承認モード。M3 から）は `idle → pending_approval` にして、ホストの結果を待つ（最大 60 秒）。拒否は 403 `approval_denied`、60 秒の無応答は 408 `approval_timeout`（§2。ツールエラー。どちらも `idle` に戻る）。拒否・タイムアウトの直後 30 秒は、同じクライアントの取得を承認なしで `approval_denied` にする（クールダウン）。他者が保持中、または他者が承認待ちなら `lease_held_by_other`。暗黙の取得（入力系のツール・`launch_app`）も同じに承認を待ち、同じコードで失敗する（承認を待てるよう、リースを取得しうるツールのタイムアウトは 90 秒で、それ以外の 30 秒より長い）。`launch_app` に呼び出しごとの承認は無く、承認はリース取得時の 1 回だけ |
 | `release_control` | `{ "ok": true }`。保持者でなければ何もしない |
+| `acquire_control`（`window_id` つき。#310 R3） | リースを**ウィンドウ 1 枚**（`list_windows` の `id`。と、それが所有するダイアログ・メニューなどの関連ウィンドウ）に束縛して取得する（入力スコープ。FR-L09〜L14）。入力は束縛した窓だけに届き、ほかの窓へは `input_blocked`（`outside_target_group`・`target_not_foreground` など。FR-L10）、クリップボードは書き込みだけ（読み取りは `clipboard_out_of_scope`。FR-L13）。束縛の時点で、一覧にない窓は `window_not_found`、昇格・最小化・検証前の種類（UWP など）・撮影できない窓は `input_blocked`（`detail.reason`）。束縛は固定で、変えるには `release_control` して取り直す。承認・クールダウン・キルスイッチは通常の取得と同じ。**使えるかは initialize の `capabilities.experimental["puppet-remo"].scoped_lease` で分かる**（下の「機能の宣言」）。`false` の構成では `invalid_argument`（`detail.reason` = `scoped_lease_unsupported`）で何も取得せず、`window_id` なしの `acquire_control` を使う |
+| `resume_target`（#310 R3） | 入力なし。`halted`（`get_control_status` の `scope.state`）になったスコープ付きのリースを、**保持者の明示的な操作で**再開する（FR-L12）。全条件（窓の同一性・状態、対象グループの求め直し、前面とフォーカスが対象グループの中、撮影できること）を確かめ直し、すべて通ったときだけ戻る。出力 `{ "state": "active", "members": 2, "notices": ["capture_partial"] }`（`notices` は通知で、あるときだけ）。通らなければ `input_blocked`（`detail.reason` が通らなかった条件。例 `target_not_foreground`。リースは `halted` のまま）。自動では前面にしない（先に `focus_window`）。`target_closed`・`target_replaced`・`target_unsupported` で止まったものは再開できず、`release_control` して取り直す。`active` のリースには何もしない。スコープなしのリースは `invalid_argument`。リースの保持者でなければ `lease_required` / `lease_held_by_other`。`scoped_lease` が `false` の構成では `acquire_control` の `window_id` と同じ `invalid_argument` |
 | `get_control_status` | `{ "state": "idle" \| "pending_approval" \| "held", "holder": { "kind": "mcp" \| "web" \| "agent", "label": "…", "task_id": "…" }, "mine": true, "idle_remaining_sec": 240 }`（`holder` と `idle_remaining_sec` は `held` のときだけ）。`pending_approval`（M3）は承認待ちで、`holder` は出さず、`mine` は承認待ちの要求者が自分のセッションかどうか。`state` が `held` のとき `mine` は保持者が自分かどうか。`holder.kind` は `mcp` / `web`（M2 から）/ `agent`（M4 から。`run_task` のタスクの実行中。依頼した本人にも保持者は `agent` なので `mine` は `false`）。`task_id` は `agent` のときだけ出る（`lease_held_by_other` の `holder` には出さない）。強制剥奪された直後は `idle`。ホストの実入力による一時停止中（FR-M30。#270）は、これらに加えて `"paused": true`・`"paused_reason": "host_input"`・`"paused_since"`・`"resumes_at"`（RFC 3339。ホストの入力が続かなければ再開する時刻）・`"resumes_in_ms"` が付く。停止していなければ `"paused": false` だけ。リースの状態（`state` など）は変わらない |
+
+`get_control_status` の `scope`（#310 R3）: リースがウィンドウ 1 枚に束縛されているとき（`held`）だけ `"scope": { "window_id": "132456", "process_name": "notepad.exe", "state": "active" \| "halted", "halt_reason": "…", "members": 2 }` を出す（`halt_reason` は `halted` のときだけ。`members` は束縛した時点の対象グループの窓の数）。束縛していないリースでは `scope` を出さない。`halted` の間は一切の入力を `input_blocked`（`target_halted`）で拒否し、`resume_target` で戻す。
+
+**機能の宣言（#310 R3）**: initialize の結果の `capabilities.experimental["puppet-remo"]` に、この版の機能の有無を返す: `{ "scoped_lease": true, "close_window": true, "ui_tree_element_id": true, "find_ui_element_value": true }`。`scoped_lease` は構成で決まる（ホストの撮影の実装がウィンドウ単位の撮影〔PrintWindow〕を持つときだけ `true`。**実機での成立性は未確認**〔smoke-windows.md §3.10〕で、撮れなければ束縛後の最初の入力の前に `capture_unavailable` で安全に停止する）。残りは、この版が持つ道具の宣言（常に `true`）。クライアントは `scoped_lease` が `false` のとき `acquire_control` の `window_id` と `resume_target` を使わず、`window_id` なしのリース＋ `ui_action` ＋ `close_window` ＋ `get_ui_tree` の `element_id` ＋ `find_ui_element` で続ける（これらは `scoped_lease` に依存しない）。
 
 #### アプリ起動（M1.5）
 
@@ -966,3 +994,4 @@ ChatGPT へのサインイン（FR-G28）で、ブラウザが認可のあとに
 | 1.65 | 2026-11-28 | §3.3 に `ui_action`（UI 要素を UI Automation のパターンで操作する。カーソル・フォーカスを動かさない。FR-M31。#268）を追加。§2 に `pattern_unsupported`・`element_disabled`・`element_read_only`・`ui_action_failed`（いずれも 409）を追加 | #268 |
 | 1.66 | 2026-11-28 | コマンド実行の MCP ツール `run_command` / `list_commands`（FR-M32。#265）を追加: §2 に `command_disabled`（403）・`command_not_found`（404）・`command_allowlist_invalid`（503）・`command_start_failed`（502）、§3.1 の `instructions`、§3.3 のツール表と「コマンド実行」節（既定オフ・許可リストの項目だけ・名前と型つきの引数だけ・シェルを使わない・型・タイムアウトと出力の上限・文字コード・検査の順序・監査）、§7.3 の `PUT /settings` に `command.*` | #265 |
 | 1.67 | 2026-11-28 | §3.3 の `ui_action` に `scroll_into_view`（ScrollItem の ScrollIntoView）と `set_range_value`（RangeValue の SetValue。`number` 引数。範囲外は丸めず `invalid_argument`）を追加。`element_read_only` の対象に `set_range_value` を追加（FR-M31。#278） | #278 |
+| 1.68 | 2026-12-12 | ネイティブアプリの QA 向けの拡張（#310）: §3.3 のツール表に `close_window`（WM_CLOSE 相当の穏やかな終了。FR-M33）を追加。`get_ui_tree` に `element_id`（部分木）、`find_ui_element` に `within`・`nth`・`value`／`value_redacted`（パスワード欄は値を伏せて矩形だけ返す）、`acquire_control` に `window_id`、`resume_target` ツール、`get_control_status` に `scope`、initialize の `capabilities.experimental["puppet-remo"]`（`scoped_lease` ほか）を追加。`scoped_lease_unsupported`（`invalid_argument` の `detail.reason`）を追加 | #310 |

@@ -90,7 +90,7 @@ type scopeCheck struct {
 func scopeGoverned(op domain.Op) bool {
 	switch op.(type) {
 	case domain.MouseMove, domain.Click, domain.Drag, domain.Scroll, domain.PointerMove, domain.MouseButton, domain.Wheel,
-		domain.KeyEvent, domain.KeyPress, domain.TypeText, domain.FocusWindow, domain.UIAction:
+		domain.KeyEvent, domain.KeyPress, domain.TypeText, domain.FocusWindow, domain.CloseWindow, domain.UIAction:
 		return true
 	}
 	return false
