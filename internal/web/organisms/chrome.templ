@@ -34,7 +34,7 @@ templ Header(h view.Header) {
 
 // navToggle は狭い幅（md 未満）でだけ出す、ナビのドロワーを開閉するハンバーガー（P0）。開閉は app.ts が body の data-nav-open で持つ。
 templ navToggle() {
-	<button type="button" class="motion-hover inline-flex size-10 shrink-0 items-center justify-center rounded-md text-ink hover:bg-accent-soft md:hidden" aria-label="メニューを開く" aria-controls="sidebar-nav" aria-expanded="false" data-nav-toggle data-ripple>
+	<button type="button" class="motion-hover inline-flex size-10 shrink-0 items-center justify-center rounded-full text-ink hover:bg-accent-soft md:hidden" aria-label="メニューを開く" aria-controls="sidebar-nav" aria-expanded="false" data-nav-toggle data-ripple>
 		@atoms.Icon(atoms.IconMenu, atoms.IconLG)
 	</button>
 }
@@ -94,7 +94,7 @@ var navItems = []navItem{
 }
 
 func navLinkClass(active bool) string {
-	base := "motion-hover flex h-10 items-center gap-2 rounded-md px-3 text-item font-semibold tracking-ui "
+	base := "motion-hover flex h-10 items-center gap-2 rounded-full px-3 text-item font-semibold tracking-ui "
 	if active {
 		return base + "bg-accent-soft text-ink"
 	}
