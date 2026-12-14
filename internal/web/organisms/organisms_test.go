@@ -393,7 +393,7 @@ func TestSettingsFormAuditAndUpdateFields(t *testing.T) {
 	if got := strings.Count(out, `<select`); got != 2 {
 		t.Errorf("want 2 selects, got %d", got)
 	}
-	if got := strings.Count(out, `<select id="set-update-channel" name="update.channel" class="block w-full min-w-0 rounded-md border bg-surface text-sm [&amp;[readonly]]:bg-bone disabled:cursor-not-allowed disabled:opacity-50 h-10 pl-3 pr-(--s-8) border-danger" aria-invalid`); got != 1 {
+	if got := strings.Count(out, `<select id="set-update-channel" name="update.channel" class="block w-full min-w-0 rounded-md border bg-surface text-sm max-sm:text-base [&amp;[readonly]]:bg-bone disabled:cursor-not-allowed disabled:opacity-50 h-10 pl-3 pr-(--s-8) border-danger" aria-invalid`); got != 1 {
 		t.Errorf("set-update-channel select must be invalid, got %d:\n%s", got, out)
 	}
 	if got := strings.Count(out, "checked"); got != 1 {
