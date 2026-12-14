@@ -630,7 +630,7 @@ graph LR
 | ページタイトル | 22 / 600 / 1.35 | `text-page-title font-semibold` | 各ページの h1（#246） |
 | 節・カードの題 | 16 / 600 / 1.5 | `text-section font-semibold` | `molecules.Card` の題 |
 | 項目名・ナビ・ボタン | 15 / 600 / 1.5 | `text-item font-semibold` | 項目名の h3・サイドバーのリンク・通常ボタン（小ボタンは `text-sm` 14） |
-| 本文 | 14 / 400 / 1.7 | `text-sm`（body の既定） | ページ冒頭の説明・キルスイッチの説明・表の本文・入力欄 |
+| 本文 | 14 / 400 / 1.7 | `text-sm`（body の既定） | ページ冒頭の説明・キルスイッチの説明・表の本文・入力欄（640px 未満だけ `max-sm:text-base` で 16px。行間は `text-base` の 1.8 になり、複数行入力はその分わずかに高くなる。#294） |
 | 説明・チップ・表の見出し | 13 / 400 / 1.6、`--mute`（`--accent-soft` 上は `--mute-on-soft`。表の行の hover〔`--row-hover`〕上は `--mute` のまま） | `text-desc text-mute` | 補足・バッジ・`<thead>`（`--table-head-size: 13px`）・ヘッダーの「ホスト」 |
 
 - ウェイトは **最大 600**（`font-bold` は無い）。ページタイトルも 600。`<strong>` は下線で表す。
