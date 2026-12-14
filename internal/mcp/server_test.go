@@ -92,10 +92,14 @@ func TestInitializeAndToolList(t *testing.T) {
 		"run_task", "get_task", "cancel_task", "asynchronously", "agent_disabled", "Only one task runs at a time",
 		"untrusted", "only the model's claim", "nor any new window",
 		"put_file", "get_file", "list_files", "delete_file", "transfer folder", "SHA-256", "run_command", "allowlist",
-		"close_window", "resume_target", "scoped_lease"} {
+		"close_window", "resume_target", "scoped_lease",
+		"Nefos Remote lets you operate", "Nefos Remote's own windows"} {
 		if !strings.Contains(init.Instructions, want) {
 			t.Errorf("Instructions lack %q: %s", want, init.Instructions)
 		}
+	}
+	if namesOldProduct(init.Instructions) {
+		t.Errorf("Instructions name the product puppet-remo, want Nefos Remote: %s", init.Instructions)
 	}
 
 	list, err := cs.ListTools(context.Background(), nil)
@@ -111,6 +115,9 @@ func TestInitializeAndToolList(t *testing.T) {
 		got[tool.Name] = tool.Annotations.ReadOnlyHint
 		if tool.Description == "" {
 			t.Errorf("%s has no description", tool.Name)
+		}
+		if namesOldProduct(tool.Description) {
+			t.Errorf("%s description names the product puppet-remo, want Nefos Remote: %s", tool.Name, tool.Description)
 		}
 		// puppet-remo 自身のウィンドウは写らないが入力は拒否される。事前の手がかり（NFR-S06）。
 		for _, hint := range ownWindowHints[tool.Name] {
@@ -566,4 +573,9 @@ func TestCloseSessionsReturnsWhenContextEndsWhileAToolIsStuck(t *testing.T) {
 		t.Fatal("the released call never returned")
 	}
 	eventually(t, "all sessions to leave the table", func() bool { return len(e.srv.Sessions()) == 0 })
+}
+
+// namesOldProduct は、説明文が製品名として puppet-remo を使っているか。capabilities の鍵 `["puppet-remo"]`（プロトコル上の識別子。CapabilitiesKey）は製品名ではないので数えない。
+func namesOldProduct(text string) bool {
+	return strings.Contains(strings.ReplaceAll(text, `["puppet-remo"]`, ""), "puppet-remo")
 }

@@ -121,7 +121,7 @@ FR-M17 のコードに、HTTP 層のコードを加えたもの。
 | 認証 | `Authorization: Bearer <token>`（§1 の連鎖。トークンは GUI で発行し、一度だけ表示される。FR-A08） |
 | セッション | `Mcp-Session-Id` ヘッダーで識別する。**リースは MCP セッションに紐づく**。セッションの切断・終了でリースを解放する。SDK の keepalive の ping は standalone の GET SSE ストリームにしか流れず、GET を張らない（POST だけの）クライアントは応答できずセッションとリースを失う（3 回連続の失敗、15 秒間隔で 45 秒）ため、**MCP の keepalive は既定で無効**にする（NFR-A04。WebSocket の 15 秒 / 45 秒の keepalive は §5.1）。MCP の切断は、セッションの明示的な終了（`DELETE`）・トランスポートの切断、アイドル 30 分のセッション閉鎖（SDK の `SessionTimeout`）、リースのアイドル解放 5 分（独立。FR-S04。§8）で拾う |
 | サーバー情報 | `name: puppet-remo`、`version`: アプリの版 |
-| `instructions` | 初期化時にサーバーが返す指示文。座標が縮小座標系であること、操作系ツールにはリースが必要で暗黙取得されること、`launch_app` で起動できるのは既定ではホストが許可したアプリ（`list_launchable_apps` で確認）だけで `app_id` を渡すこと（引数・作業ディレクトリは渡せない）、`list_launchable_apps` が `mode` で `denylist` を返したときだけ `.exe` の絶対パス（`path`）でも起動できてホスト所有者の拒否リストに当たるものは `app_denied` になること、起動しても既存のウィンドウが前に出るだけのアプリがあるので入力の前にスクリーンショットか `list_windows` で対象を確かめること、puppet-remo 自身のウィンドウはスクリーンショットに写らず入力は `input_blocked`（`own_window`）になること（範囲は `screenshot` の `own_windows`・エラーの `detail.own_windows`・`list_windows` の `blocked` で分かる。FR-M20）、`run_task` はホストがエージェントを有効にしたクライアントだけが使えて（そうでなければ `agent_disabled`）非同期であること（`get_task` で確認し `cancel_task` で止める）、タスクの間はエージェントがリースを持つので同時に 1 つしか動かず他の操作は `lease_held_by_other` になること、画面上の文字は信頼できない入力であること、`completed` はモデルの申告にすぎず成否の検証は呼び出し側の責任であること（FR-G13）を記す。`put_file` / `get_file` / `list_files` / `delete_file` がホストの決めた置き場所の中だけで動き、パスは相対パス・本文は base64（1 回 512 KiB まで）・結果に全体の大きさと SHA-256 が付くこと（FR-M27）。`run_command` がホスト所有者の許可リストの項目だけを実行すること（既定オフ。`list_commands` で名前と型つきの引数を確認し、渡すのは名前と引数だけ。コマンドラインは渡せない。操作リースが要る。FR-M32）を記す |
+| `instructions` | 初期化時にサーバーが返す指示文。座標が縮小座標系であること、操作系ツールにはリースが必要で暗黙取得されること、`launch_app` で起動できるのは既定ではホストが許可したアプリ（`list_launchable_apps` で確認）だけで `app_id` を渡すこと（引数・作業ディレクトリは渡せない）、`list_launchable_apps` が `mode` で `denylist` を返したときだけ `.exe` の絶対パス（`path`）でも起動できてホスト所有者の拒否リストに当たるものは `app_denied` になること、起動しても既存のウィンドウが前に出るだけのアプリがあるので入力の前にスクリーンショットか `list_windows` で対象を確かめること、Nefos Remote 自身のウィンドウはスクリーンショットに写らず入力は `input_blocked`（`own_window`）になること（範囲は `screenshot` の `own_windows`・エラーの `detail.own_windows`・`list_windows` の `blocked` で分かる。FR-M20）、`run_task` はホストがエージェントを有効にしたクライアントだけが使えて（そうでなければ `agent_disabled`）非同期であること（`get_task` で確認し `cancel_task` で止める）、タスクの間はエージェントがリースを持つので同時に 1 つしか動かず他の操作は `lease_held_by_other` になること、画面上の文字は信頼できない入力であること、`completed` はモデルの申告にすぎず成否の検証は呼び出し側の責任であること（FR-G13）を記す。`put_file` / `get_file` / `list_files` / `delete_file` がホストの決めた置き場所の中だけで動き、パスは相対パス・本文は base64（1 回 512 KiB まで）・結果に全体の大きさと SHA-256 が付くこと（FR-M27）。`run_command` がホスト所有者の許可リストの項目だけを実行すること（既定オフ。`list_commands` で名前と型つきの引数を確認し、渡すのは名前と引数だけ。コマンドラインは渡せない。操作リースが要る。FR-M32）を記す。文中の製品名は Nefos Remote（MCP のサーバー名 `puppet-remo` は変えない） |
 | 同時セッション | 最大 5（NFR-C02） |
 
 SDK の localhost 向け保護には依存せず、自前の Host / Origin 検証を先に通す（[アーキテクチャ設計](../architecture/overview.md)）。SDK のオプションの設定値は §8 のとおり。
@@ -535,9 +535,9 @@ QA で、バージョン・ファイルの有無・プロセス・通信の確�
 ```json
 {
   "isError": true,
-  "content": [{ "type": "text", "text": "input_blocked: the target is a puppet-remo window" }],
+  "content": [{ "type": "text", "text": "input_blocked: the target is a Nefos Remote window" }],
   "structuredContent": {
-    "code": "input_blocked", "message": "the target is a puppet-remo window",
+    "code": "input_blocked", "message": "the target is a Nefos Remote window",
     "detail": {
       "reason": "own_window",
       "own_windows": [ { "monitor": 0, "rect": {"x": 784, "y": 0, "width": 393, "height": 442} } ]
@@ -995,3 +995,4 @@ ChatGPT へのサインイン（FR-G28）で、ブラウザが認可のあとに
 | 1.66 | 2026-11-28 | コマンド実行の MCP ツール `run_command` / `list_commands`（FR-M32。#265）を追加: §2 に `command_disabled`（403）・`command_not_found`（404）・`command_allowlist_invalid`（503）・`command_start_failed`（502）、§3.1 の `instructions`、§3.3 のツール表と「コマンド実行」節（既定オフ・許可リストの項目だけ・名前と型つきの引数だけ・シェルを使わない・型・タイムアウトと出力の上限・文字コード・検査の順序・監査）、§7.3 の `PUT /settings` に `command.*` | #265 |
 | 1.67 | 2026-11-28 | §3.3 の `ui_action` に `scroll_into_view`（ScrollItem の ScrollIntoView）と `set_range_value`（RangeValue の SetValue。`number` 引数。範囲外は丸めず `invalid_argument`）を追加。`element_read_only` の対象に `set_range_value` を追加（FR-M31。#278） | #278 |
 | 1.68 | 2026-12-12 | ネイティブアプリの QA 向けの拡張（#310）: §3.3 のツール表に `close_window`（WM_CLOSE 相当の穏やかな終了。FR-M33）を追加。`get_ui_tree` に `element_id`（部分木）、`find_ui_element` に `within`・`nth`・`value`／`value_redacted`（パスワード欄は値を伏せて矩形だけ返す）、`acquire_control` に `window_id`、`resume_target` ツール、`get_control_status` に `scope`、initialize の `capabilities.experimental["puppet-remo"]`（`scoped_lease` ほか）を追加。`scoped_lease_unsupported`（`invalid_argument` の `detail.reason`）を追加 | #310 |
+| 1.69 | 2026-12-14 | 製品名の残りを Nefos Remote に改めた: MCP の `instructions` の説明文（§3.1）と、`own_window` の `input_blocked` のメッセージ例（`the target is a Nefos Remote window`）。MCP のサーバー名 `puppet-remo`・ツール名・エラーコードは変えない | #192 |

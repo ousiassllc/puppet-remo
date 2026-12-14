@@ -80,7 +80,7 @@ func (s *Server) addWindowTools() {
 		"List the top-level windows. rect is in the scaled coordinates of the monitor the window overlaps most, "+
 			"clipped to that monitor. Input into elevated windows is not possible. "+
 			"blocked is true (with blocked_reason) for windows that reject input: elevated_window, and own_window for "+
-			"puppet-remo's own windows, which are not captured in screenshots (so they do not appear there) - avoid clicking or typing inside their rect.",
+			"Nefos Remote's own windows, which are not captured in screenshots (so they do not appear there) - avoid clicking or typing inside their rect.",
 		true, noArgsSummary, func(ctx context.Context, _ domain.Actor, _ noArgs) (toolResult, error) {
 			wins, err := s.control.Windows(ctx)
 			if err != nil {
@@ -107,7 +107,7 @@ func (s *Server) addWindowTools() {
 			"It never ends the process and never touches other windows, even of the same app or with the same process name. "+
 			"It returns once the request is posted, not when the window is gone: the app may ask to save first or refuse, so confirm with wait_for (state disappear) or list_windows, "+
 			"and answer a dialog it opens with the normal tools. "+
-			"Errors: window_not_found, input_blocked (own_window: a puppet-remo window; elevated_window: the app is elevated so the request cannot reach it), "+
+			"Errors: window_not_found, input_blocked (own_window: a Nefos Remote window; elevated_window: the app is elevated so the request cannot reach it), "+
 			"outside_target_group when the lease is bound to another window. "+
 			"Needs the control lease (acquired implicitly), is stopped by the kill switch, and is audited. It does not move the mouse or the keyboard focus and is not paused while the host person is using the mouse or keyboard.",
 		false, func(ctx context.Context, who domain.Actor, in closeWindowIn) (toolResult, error) {

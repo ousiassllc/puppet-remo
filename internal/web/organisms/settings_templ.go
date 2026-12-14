@@ -549,7 +549,7 @@ func SettingsForm(f view.SettingsForm) templ.Component {
 					}()
 				}
 				ctx = templ.InitializeContext(ctx)
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 19, "既定はオフです。オンにすると、MCP の run_command が、下の許可リストのファイルにあるコマンドだけを、このPCで実行できます（操作リースと承認・キルスイッチの対象です）。任意のコマンドライン・シェルは受け付けず、実行ごとに監査ログへ残ります（出力の中身は記録しません）。許可リストにはリモートから書き込めない場所のファイルを使い、<code>cmd.exe</code>・<code>powershell.exe</code> などの自由な入力を渡せる項目は入れないでください。")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 19, "既定はオフです。オンにすると、MCP の <code>run_command</code> が、下の許可リストのファイルにあるコマンドだけを、このPCで実行できます（操作リースと承認・キルスイッチの対象です）。任意のコマンドライン・シェルは受け付けず、実行ごとに監査ログへ残ります（出力の中身は記録しません）。許可リストにはリモートから書き込めない場所のファイルを使い、<code>cmd.exe</code>・<code>powershell.exe</code> などの自由な入力を渡せる項目は入れないでください。")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}

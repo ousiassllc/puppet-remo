@@ -11,7 +11,7 @@ import (
 
 // UI 要素の探し方（find_ui_element・wait_for・今後の操作ツールで共通。domain.WindowLocator・ElementLocator）。
 const locatorDoc = "Window locator: window_id (from list_windows; preferred), title, process_name (e.g. notepad.exe, case-insensitive). " +
-	"Without any window field the foreground window is used. When several windows match, the topmost one is used; puppet-remo's own windows are never matched by title or process_name. " +
+	"Without any window field the foreground window is used. When several windows match, the topmost one is used; Nefos Remote's own windows are never matched by title or process_name. " +
 	"Element locator (all given fields must match; at least one is required): name, automation_id (exact), control_type (UI Automation ControlType name such as Button, Edit, CheckBox). " +
 	`match applies to title and name: "exact" (default; case-sensitive) or "contains" (case-insensitive).`
 
@@ -184,7 +184,7 @@ const uiActionNote = "Operate a UI element through its UI Automation pattern, wi
 	"The result has the element, changed (false when it was already in that state) and the resulting state. " +
 	"Errors: pattern_unsupported (the element lacks the pattern; detail.supported lists its patterns; use the pointer or keyboard tools instead), " +
 	"stale_element (the element or its window is gone; find it again), element_disabled, element_read_only (set_value, set_range_value), " +
-	"input_blocked (own_window: a puppet-remo window; elevated_window or access_denied: the app is elevated so UI Automation cannot reach it), " +
+	"input_blocked (own_window: a Nefos Remote window; elevated_window or access_denied: the app is elevated so UI Automation cannot reach it), " +
 	"ui_action_failed (detail.reason), invalid_argument. " +
 	"Web content (WebView2, browsers): Invoke on buttons and links usually works, but set_value may not fire the page's input events (a framework such as Vue may not see the change); " +
 	"check the result on screen, and fall back to click and type when it does not take effect. " +

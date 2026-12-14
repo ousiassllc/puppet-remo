@@ -122,7 +122,7 @@ templ AgentForm(f view.AgentForm) {
 			if planConnection(f.Connection) {
 				<p class="mt-4" data-consent-usage="plan"><strong>ChatGPT のプランの使用量が使われます</strong>（<span data-consent-connection>{ planConnectionLabel(f.Connection) }</span>。OpenAI API の従量課金にはなりません）。ChatGPT のプランのデータの扱いは、ChatGPT のアカウント（ワークスペース）の設定に従います。</p>
 			} else {
-				<p class="mt-4">API のデータは、OpenAI の文書では既定でモデルの学習に使われません（常に store: false で送ります）。不正利用の監視のためのログは最大 30 日保持されることがあります。</p>
+				<p class="mt-4">API のデータは、OpenAI の文書では既定でモデルの学習に使われません（常に <code>store: false</code> で送ります）。不正利用の監視のためのログは最大 30 日保持されることがあります。</p>
 			}
 			if f.ConsentAt != "" {
 				<p class="text-desc text-mute-on-soft" data-consent-at="openai">同意済み: <span class="font-mono">{ f.ConsentAt }</span></p>

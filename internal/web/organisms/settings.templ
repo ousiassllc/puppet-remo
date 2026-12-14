@@ -122,7 +122,7 @@ templ SettingsForm(f view.SettingsForm) {
 					リモートのクライアントに、許可リストにあるコマンドの実行を認める
 				</label>
 				@atoms.Notice(atoms.AlertWarning, atoms.Attrs{"data-notice": "command-enabled"}) {
-					既定はオフです。オンにすると、MCP の run_command が、下の許可リストのファイルにあるコマンドだけを、このPCで実行できます（操作リースと承認・キルスイッチの対象です）。任意のコマンドライン・シェルは受け付けず、実行ごとに監査ログへ残ります（出力の中身は記録しません）。許可リストにはリモートから書き込めない場所のファイルを使い、<code>cmd.exe</code>・<code>powershell.exe</code> などの自由な入力を渡せる項目は入れないでください。
+					既定はオフです。オンにすると、MCP の <code>run_command</code> が、下の許可リストのファイルにあるコマンドだけを、このPCで実行できます（操作リースと承認・キルスイッチの対象です）。任意のコマンドライン・シェルは受け付けず、実行ごとに監査ログへ残ります（出力の中身は記録しません）。許可リストにはリモートから書き込めない場所のファイルを使い、<code>cmd.exe</code>・<code>powershell.exe</code> などの自由な入力を渡せる項目は入れないでください。
 				}
 			</div>
 			@molecules.FormField("set-command-allowlist", "許可リストのファイル", "コマンドの名前・実行ファイル・引数・タイムアウトを JSON で書いたファイルです（書き方は docs/operations/command-allowlist.md）。このファイルはホスト所有者が手で編集し、リモートからは変更できません。ドライブ文字で始まるローカルの絶対パスを指定してください。ファイル転送の置き場所の中は使えません。空なら既定の %LOCALAPPDATA%\\puppet-remo\\commands.json。", f.Errors.CommandAllowlistPath) {

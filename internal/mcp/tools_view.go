@@ -164,13 +164,13 @@ func (s *Server) addViewTools() {
 	addAuditedTool(s, "screenshot",
 		"Take a screenshot of a monitor. The image is scaled down so that its long side fits the configured maximum; "+
 			"coordinates for the other tools are pixels of this scaled image. "+
-			"puppet-remo's own windows are never captured, so the image shows what lies behind them, but input there is blocked "+
+			"Nefos Remote's own windows are never captured, so the image shows what lies behind them, but input there is blocked "+
 			"(input_blocked, reason own_window); own_windows in the result lists where they are, as rects in this image's pixels. "+
 			"With window_id (from list_windows) only that window is captured, even if other windows cover it, and it is not brought to the foreground: "+
 			"the result's rect is where the image's top-left lies in the scaled coordinates of its monitor, so a point (px, py) of the image is (rect.x + px, rect.y + py) "+
 			"for the click tools (a window partly off the monitor has coordinates outside the monitor's screenshot). "+
 			"include_owned also composes the window's dialogs, menus and child windows of the same process (windows lists what is in the image, "+
-			"omitted what was left out and why). A minimized, elevated, or puppet-remo window cannot be captured (input_blocked with a reason, "+
+			"omitted what was left out and why). A minimized, elevated, or Nefos Remote window cannot be captured (input_blocked with a reason, "+
 			"or capture_unavailable); an unknown window_id is window_not_found. The whole monitor is never captured instead.",
 		true, screenshotArgs, func(ctx context.Context, _ domain.Actor, in screenshotIn) (toolResult, error) {
 			if in.WindowID != "" {
