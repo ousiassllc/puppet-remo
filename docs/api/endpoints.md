@@ -11,7 +11,7 @@ Nefos Remote は 2 つのルーターで HTTP を提供する。
 | **リモートルーター** | tailnet IP の TCP ポート（既定 8765。FR-S01）。HTTP のみ | MCP（`/mcp`）、Web UI（`/viewer`）、WebSocket（`/ws/screen`）、JSON API（`/api/v1`） |
 | **GUI ルーター** | プロセス内のみ（Wails `AssetOptions.Handler`）。ソケットを開かない | ホスト GUI（ダッシュボード、接続要求、クライアント管理、起動許可アプリ、承認、タスク、エージェント設定、監査ログ、設定、更新）と SSE |
 
-ホスト専用の操作（承認、トークン発行、API キー登録、**ChatGPT へのサインイン・解除・接続方式の変更**、キルスイッチ解除、**起動許可アプリの登録・変更・削除、起動の方式の切り替え、拒否リストの登録・変更・削除**など）は GUI ルーターにだけ存在し、リモートルーターには**同名の経路も作らない**（構造で隔離する）。ChatGPT のサインインの間だけ開く OAuth のコールバック受信口は、どちらのルーターでもない別物で、`127.0.0.1` だけで Listen する（[§7.6](#76-chatgpt-のサインインのコールバック受信口)）。M1 の実装が本書と異なる点（M1 で提供するルート、`/poll`、エラーの形、許可の挙動など）は [§7.5](#75-m1-実装での差分) にまとめる。
+ホスト専用の操作（承認、トークン発行、API キー登録、**ChatGPT へのサインイン・解除・接続方式の変更、Codex のエンジンの取得・サインイン・サインアウト・エンジンの削除**、キルスイッチ解除、**起動許可アプリの登録・変更・削除、起動の方式の切り替え、拒否リストの登録・変更・削除**など）は GUI ルーターにだけ存在し、リモートルーターには**同名の経路も作らない**（構造で隔離する）。ChatGPT のサインインの間だけ開く OAuth のコールバック受信口は、どちらのルーターでもない別物で、`127.0.0.1` だけで Listen する（[§7.6](#76-chatgpt-のサインインのコールバック受信口)）。接続方式 `chatgpt-codex` のサインインで開くコールバックの受信口は Codex の子プロセスのもので、アプリの HTTP サーバーではない（NFR-S23）。M1 の実装が本書と異なる点（M1 で提供するルート、`/poll`、エラーの形、許可の挙動など）は [§7.5](#75-m1-実装での差分) にまとめる。
 
 ### 共通規約
 
@@ -84,18 +84,31 @@ FR-M17 のコードに、HTTP 層のコードを加えたもの。
 | `invalid_coordinates` | 400 | 操作系 | 座標がモニターの範囲外 |
 | `invalid_argument` | 400 | 共通 | 引数が不正（`viewer_id` が別のクライアントに束縛されている場合を含む）。`launch_app` では、`app_id` と `path` の同時指定・どちらも無い・ホワイトリスト方式での `path` の指定・`path` の形の不正（絶対パスでない・UNC・`..` を含む・`.exe` でない・使えない文字）もこれ（§3.3） |
 | `conflict` | 409 | GUI | 現在の状態では実行できない（要求が `pending` でない、更新を適用できない状態など） |
-| `window_not_found` | 404 | ウィンドウ系 | 対象が存在しない |
+| `window_not_found` | 404 | ウィンドウ系 | 対象が存在しない（`find_ui_element` / `wait_for` では、`title`・`process_name` で探して合うウィンドウが無い場合を含む） |
+| `stale_element` | 409 | UI 要素 | 要素 ID の指す要素（そのウィンドウ・プロセスを含む）がもう無い。古い ID が別の要素に当たることはない（FR-M28。#267。`get_ui_tree` / `find_ui_element` の `id` を受け取る道具が返す） |
+| `pattern_unsupported` | 409 | UI 要素 | `ui_action` の操作に必要な UI Automation のパターンを要素が持たない（FR-M31。#268）。`detail.action`・`detail.pattern`・`detail.supported`（要素の対応パターン）。キー入力・クリックには切り替えない |
+| `element_disabled` | 409 | UI 要素 | `ui_action` の対象の要素が無効（`enabled: false`。FR-M31。#268） |
+| `element_read_only` | 409 | UI 要素 | `ui_action` の `set_value`・`set_range_value` の対象が読み取り専用（FR-M31。#268・#278） |
+| `ui_action_failed` | 409 | UI 要素 | UI Automation が `ui_action` の操作を受け付けなかった（FR-M31。#268）。`detail.reason`: `invalid_operation`（今の状態では実行できない）・`timeout`（アプリが応答しない）・`leaf_node`（開閉できない葉）・`state_not_reached`（`toggle` の `state` にならない）・`failed`。`detail.hresult` |
 | `app_not_found` | 404 | `launch_app` | `app_id` が許可リストに無い（読めない行・起動の再検査を満たさない行を含む。FR-M19。M1.5）。どちらの起動の方式でも同じ |
 | `app_denied` | 403 | `launch_app` | 起動の方式がブラックリストで、起動しようとしたアプリがホスト所有者の拒否リストに当たる（`app_id` で起動する許可リストのアプリも、拒否リストに当たれば拒否する。#88）。MCP は同じ `code` のツールエラー。メッセージは `the host owner does not allow this app to be launched` で固定し、**パス・拒否リストの中身は含めない**。監査は `denied` |
+| `input_paused` | 409 | 操作系 | ホストの人が実際のマウス・キーボードを使っている間の一時停止（FR-M30。#270）。実際のカーソル・フォーカス・キー入力を動かす操作（クリック・移動・ドラッグ・スクロール・`key`・`type`・`focus_window`、Web ビューアの `input.*`、`run_task` の操作）が対象で、読み取り・`wait`・クリップボードの書き込みは通る。`ui_action`（UI Automation のパターン操作。カーソル・フォーカスを動かさない）も通る。`detail.resumes_at`（RFC 3339）・`detail.retry_after_ms` は再開の目安で、ホストの入力が続けば延びる。待ち時間（既定 5 秒）の間ホストの入力がなければ自動で再開する。`get_control_status` の `paused` で見える |
 | `input_blocked` | 409 | 操作系 | 自ウィンドウ・管理者権限ウィンドウなどで入力不可（NFR-S06 / UIPI）。`detail.reason` は `own_window` / `elevated_window` / `secure_attention_sequence`。`own_window` の `detail.own_windows` に Nefos Remote のウィンドウの範囲を付ける（§3.4）。**スコープ付きのリース**（FR-L09〜L14。#156）では、対象グループの外への入力・停止中の入力・クリップボード読み取りなども `input_blocked` で、`detail.reason` と `detail.blocked_by` は §3.4 の表 |
-| `audit_unavailable` | 503 | `launch_app` | 起動の「試行」を監査ログに書けなかったため、起動しなかった（fail-closed。NFR-S20。#37）。MCP は同じ `code` のツールエラー。DB のエラーの中身は載せない。再試行できる（書けるようになれば起動できる） |
+| `audit_unavailable` | 503 | `launch_app`、GUI の設定変更 | `launch_app`: 起動の「試行」を監査ログに書けなかったため、起動しなかった（fail-closed。NFR-S20。#37）。MCP は同じ `code` のツールエラー。GUI の設定変更（§7.2・§7.3 の `PUT /settings`・`/agent*`・`/apps*` の書き込み）: 変更の監査の行を書けなかったため、変更を元に戻した（#174・#182。下の §7.3 の冒頭）。DB のエラーの中身は載せない。再試行できる（書けるようになれば起動・変更できる） |
+| `file_not_found` | 404 | `get_file` / `list_files` / `delete_file` | 置き場所の中に、そのファイル・フォルダが無い（FR-M27。#264）。置き場所の絶対パスは載せない |
+| `file_too_large` | 413 | `put_file` | 書いたあとのファイルの大きさが、ホスト所有者が決めた 1 ファイルの上限（既定 100 MiB。FR-S24）を超える。何も書かない。1 回の呼び出しの上限（512 KiB）を超える本文は `invalid_argument` |
+| `file_store_full` | 507 | `put_file` | 書いたあとの置き場所全体の大きさが、ホスト所有者が決めた全体の上限（既定 1 GiB。FR-S24）を超える（同名のファイルを置き換えるときは、置き換える分を数えない）。何も書かない |
+| `command_disabled` | 403 | `run_command` / `list_commands` | ホスト所有者がコマンド実行をオフにしている（既定。FR-M32・FR-S25。#265）。操作リースは取りに行かない。MCP は同じ `code` のツールエラー |
+| `command_not_found` | 404 | `run_command` | `name` が許可リストに無い、または項目が無効（FR-M32）。許可リストの中身は載せない |
+| `command_allowlist_invalid` | 503 | `run_command` / `list_commands` | 許可リストのファイルが無い・読めない・不備がある、またはファイル・実行ファイル・作業フォルダがリモートの書けるファイル転送の置き場所の中にある（FR-M32。全項目を使えなくする〔fail closed〕。理由は運用ログにだけ書き、パス・中身は載せない） |
+| `command_start_failed` | 502 | `run_command` | 許可リストの項目だが、プロセスを起動できなかった（実行ファイルが無い・実行できない）（FR-M32）。OS のエラー・パスは載せない |
 | `launch_failed` | 409 | `launch_app` | 許可リストのアプリ（ブラックリスト方式の `path` 指定を含む）だが OS がプロセスを作成できなかった、または `path` が固定ディスク上の実在する実行ファイルでなかった（FR-M19。M1.5。#88）。`structuredContent` に `reason`（`file_missing` / `access_denied` / `elevation_required` / `other`）を付ける。`path` が UNC・ネットワークドライブ・リムーバブルドライブ上なら `access_denied`、存在しなければ `file_missing`。**パス・引数は含めない** |
 | `desktop_unavailable` | 503 | 取得・操作 | ロック画面・UAC 等でキャプチャ・入力できない |
-| `agent_disabled` | 409 | `run_task` / `PUT /agent`（GUI） | エージェント無効、選んだ接続方式（FR-G25）が使えない状態、またはクライアントに利用許可が無い。接続方式 `openai_api_key` は API キー未登録。接続方式 `chatgpt` は `structuredContent.detail.reason`（HTML のエラーフラグメントは、`data-error-code="agent_disabled"` に加えて `data-error-reason="<reason>"` を付ける。§1・§3.4）に、`chatgpt_not_signed_in`（未サインイン）/ `chatgpt_signing_in`（サインイン中）/ `chatgpt_reauth_required`（認可切れ。再サインインが必要）/ `chatgpt_usage_limited`（使用量の上限による一時停止）のいずれかを付ける（FR-G01・G29・G30） |
+| `agent_disabled` | 409 | `run_task` / `PUT /agent`（GUI） | エージェント無効、選んだ接続方式（FR-G25）が使えない状態、またはクライアントに利用許可が無い。接続方式が使えない状態のときは `structuredContent.detail.reason`（HTML のエラーフラグメントは、`data-error-code="agent_disabled"` に加えて `data-error-reason="<reason>"` を付ける。§1・§3.4）に理由を付ける: 接続方式 `openai_api_key` は `openai_key_missing`（API キー未登録）、接続方式 `chatgpt` は `chatgpt_not_signed_in`（未サインイン）/ `chatgpt_signing_in`（サインイン中）/ `chatgpt_reauth_required`（認可切れ。再サインインが必要）/ `chatgpt_usage_limited`（使用量の上限による一時停止）、接続方式 `chatgpt-codex` は `codex_unsupported`（この OS・CPU に公式のエンジンが無い）/ `codex_engine_missing`（エンジンが未取得、または固定した版と違う・取得や起動に失敗した状態）/ `codex_not_signed_in`（Codex に未サインイン）/ `codex_signing_in`（サインイン中）/ `codex_reauth_required`（認可切れ。再サインインが必要）/ `codex_usage_limited`（使用量の上限による一時停止）のいずれか（FR-G01・G29・G30・G38・G39）。エージェントの無効・クライアントの利用許可なしは `reason` を付けない |
 | `task_not_found` | 404 | `get_task` / `cancel_task` | 対象が無い、または他クライアントのタスク |
 | `internal` | 500 | 共通 | 想定外のエラー。詳細はアプリのログにだけ残し、`detail` には出さない |
 
-エージェントの失敗理由（`judge_denied`、`safety_check_denied`、`unsupported_action`、`openai_error`、ChatGPT のプラン経路の `chatgpt_usage_limit`・`chatgpt_unauthorized`・`chatgpt_error`）はタスクの `error_code` として `get_task` に載るもので、HTTP のエラーにはならない（`openai_error` は接続方式 `openai_api_key`、`chatgpt_*` は接続方式 `chatgpt` の失敗。FR-G29・G30）。高速パス（FR-G16〜G23）の TypeSafe 呼び出しの失敗・拒否・タイムアウトはタスクを失敗させず、OpenAI への引き継ぎとして `handoff_reason`（§3.3 `get_task`）に記録される。高速パスは内部機構であり、エラーコード・API・MCP ツールを増やさない。
+エージェントの失敗理由（`judge_denied`、`safety_check_denied`、`unsupported_action`、`openai_error`、ChatGPT のプラン経路の `chatgpt_usage_limit`・`chatgpt_unauthorized`・`chatgpt_error`、Codex 経路の `codex_usage_limit`・`codex_unauthorized`・`codex_engine_unavailable`・`codex_error`）はタスクの `error_code` として `get_task` に載るもので、HTTP のエラーにはならない（`openai_error` は接続方式 `openai_api_key`、`chatgpt_*` は接続方式 `chatgpt`、`codex_*` は接続方式 `chatgpt-codex` の失敗。FR-G29・G30・G38・G39）。高速パス（FR-G16〜G23）の TypeSafe 呼び出しの失敗・拒否・タイムアウトはタスクを失敗させず、OpenAI への引き継ぎとして `handoff_reason`（§3.3 `get_task`）に記録される。高速パスは内部機構であり、エラーコード・API・MCP ツールを増やさない。
 
 ## 3. MCP（`/mcp`）
 
@@ -108,7 +121,7 @@ FR-M17 のコードに、HTTP 層のコードを加えたもの。
 | 認証 | `Authorization: Bearer <token>`（§1 の連鎖。トークンは GUI で発行し、一度だけ表示される。FR-A08） |
 | セッション | `Mcp-Session-Id` ヘッダーで識別する。**リースは MCP セッションに紐づく**。セッションの切断・終了でリースを解放する。SDK の keepalive の ping は standalone の GET SSE ストリームにしか流れず、GET を張らない（POST だけの）クライアントは応答できずセッションとリースを失う（3 回連続の失敗、15 秒間隔で 45 秒）ため、**MCP の keepalive は既定で無効**にする（NFR-A04。WebSocket の 15 秒 / 45 秒の keepalive は §5.1）。MCP の切断は、セッションの明示的な終了（`DELETE`）・トランスポートの切断、アイドル 30 分のセッション閉鎖（SDK の `SessionTimeout`）、リースのアイドル解放 5 分（独立。FR-S04。§8）で拾う |
 | サーバー情報 | `name: puppet-remo`、`version`: アプリの版 |
-| `instructions` | 初期化時にサーバーが返す指示文。座標が縮小座標系であること、操作系ツールにはリースが必要で暗黙取得されること、`launch_app` で起動できるのは既定ではホストが許可したアプリ（`list_launchable_apps` で確認）だけで `app_id` を渡すこと（引数・作業ディレクトリは渡せない）、`list_launchable_apps` が `mode` で `denylist` を返したときだけ `.exe` の絶対パス（`path`）でも起動できてホスト所有者の拒否リストに当たるものは `app_denied` になること、起動しても既存のウィンドウが前に出るだけのアプリがあるので入力の前にスクリーンショットか `list_windows` で対象を確かめること、Nefos Remote 自身のウィンドウはスクリーンショットに写らず入力は `input_blocked`（`own_window`）になること（範囲は `screenshot` の `own_windows`・エラーの `detail.own_windows`・`list_windows` の `blocked` で分かる。FR-M20）、`run_task` はホストがエージェントを有効にしたクライアントだけが使えて（そうでなければ `agent_disabled`）非同期であること（`get_task` で確認し `cancel_task` で止める）、タスクの間はエージェントがリースを持つので同時に 1 つしか動かず他の操作は `lease_held_by_other` になること、画面上の文字は信頼できない入力であること、`completed` はモデルの申告にすぎず成否の検証は呼び出し側の責任であること（FR-G13）を記す。文中の製品名は Nefos Remote（MCP のサーバー名 `puppet-remo` は変えない） |
+| `instructions` | 初期化時にサーバーが返す指示文。座標が縮小座標系であること、操作系ツールにはリースが必要で暗黙取得されること、`launch_app` で起動できるのは既定ではホストが許可したアプリ（`list_launchable_apps` で確認）だけで `app_id` を渡すこと（引数・作業ディレクトリは渡せない）、`list_launchable_apps` が `mode` で `denylist` を返したときだけ `.exe` の絶対パス（`path`）でも起動できてホスト所有者の拒否リストに当たるものは `app_denied` になること、起動しても既存のウィンドウが前に出るだけのアプリがあるので入力の前にスクリーンショットか `list_windows` で対象を確かめること、Nefos Remote 自身のウィンドウはスクリーンショットに写らず入力は `input_blocked`（`own_window`）になること（範囲は `screenshot` の `own_windows`・エラーの `detail.own_windows`・`list_windows` の `blocked` で分かる。FR-M20）、`run_task` はホストがエージェントを有効にしたクライアントだけが使えて（そうでなければ `agent_disabled`）非同期であること（`get_task` で確認し `cancel_task` で止める）、タスクの間はエージェントがリースを持つので同時に 1 つしか動かず他の操作は `lease_held_by_other` になること、画面上の文字は信頼できない入力であること、`completed` はモデルの申告にすぎず成否の検証は呼び出し側の責任であること（FR-G13）を記す。`put_file` / `get_file` / `list_files` / `delete_file` がホストの決めた置き場所の中だけで動き、パスは相対パス・本文は base64（1 回 512 KiB まで）・結果に全体の大きさと SHA-256 が付くこと（FR-M27）。`run_command` がホスト所有者の許可リストの項目だけを実行すること（既定オフ。`list_commands` で名前と型つきの引数を確認し、渡すのは名前と引数だけ。コマンドラインは渡せない。操作リースが要る。FR-M32）を記す。文中の製品名は Nefos Remote（MCP のサーバー名 `puppet-remo` は変えない） |
 | 同時セッション | 最大 5（NFR-C02） |
 
 SDK の localhost 向け保護には依存せず、自前の Host / Origin 検証を先に通す（[アーキテクチャ設計](../architecture/overview.md)）。SDK のオプションの設定値は §8 のとおり。
@@ -137,12 +150,19 @@ SDK の localhost 向け保護には依存せず、自前の Host / Origin 検�
 | `wait` | FR-M10 | 不要 | ro |
 | `list_windows` | FR-M11 | 不要 | ro |
 | `focus_window` | FR-M12 | 必要 | |
+| `close_window` | FR-M33 | 必要 | ウィンドウ 1 枚を穏やかに閉じる（WM_CLOSE 相当。プロセスは終了しない。#310 R2） |
 | `clipboard_read` | FR-M13 | 必要 | ro |
 | `clipboard_write` | FR-M13 | 必要 | |
-| `get_ui_tree` | FR-M14 | 必要 | ro |
-| `acquire_control` / `release_control` / `get_control_status` | FR-M15 | 不要 | `get_control_status` は ro |
+| `get_ui_tree` | FR-M14 | 必要 | ro。`element_id` で部分木だけを取れる（#310 R1） |
+| `find_ui_element` | FR-M28 | 必要 | ro。UI 要素を名前・AutomationId・ControlType で探す（#267）。`within`・`nth` で 1 件に絞り、値も返す（#310 R1） |
+| `wait_for` | FR-M29 | 必要 | ro。ウィンドウ・UI 要素が現れる・消えるまで待つ（#266） |
+| `ui_action` | FR-M31 | 必要 | UI 要素を UI Automation のパターン（Invoke・Value・Toggle・SelectionItem・ExpandCollapse・ScrollItem・RangeValue）で操作する。カーソル・フォーカスを動かさない（#268・#278） |
+| `acquire_control` / `release_control` / `get_control_status` | FR-M15 | 不要 | `get_control_status` は ro。`acquire_control` は `window_id` でリースをウィンドウ 1 枚に束縛できる（FR-L09〜L14。#310 R3） |
+| `resume_target` | FR-L12 | 保持者のみ（暗黙には取らない） | 停止（`halted`）したスコープ付きのリースの明示的な再開（#310 R3） |
 | `list_launchable_apps` | FR-M18 | 不要 | ro。起動の方式 `mode` と登録済みのアプリを返す |
 | `launch_app` | FR-M19 | 必要 | `app_id` か `path`（`path` はブラックリスト方式のときだけ） |
+| `put_file` / `get_file` / `list_files` / `delete_file` | FR-M27 | 必要 | `get_file`・`list_files` は ro。ホストが決めた置き場所の中だけ |
+| `list_commands` / `run_command` | FR-M32 | `run_command` は必要 | `list_commands` は ro・リース不要。既定オフ（`command_disabled`）。ホストの許可リストの項目だけ |
 | `run_task` / `get_task` / `cancel_task` | FR-G02 | 不要（`run_task` が内部でリースを取る） | `get_task` は ro |
 
 #### 画面情報
@@ -167,10 +187,30 @@ SDK の localhost 向け保護には依存せず、自前の Host / Origin 検�
 |------|----|------|------|
 | `monitor` | integer | いいえ | モニター index（既定: プライマリ） |
 | `format` | `"png"` \| `"jpeg"` | いいえ | 既定 `png` |
+| `window_id` | string | いいえ | `list_windows` の `id`。指定するとそのウィンドウだけを撮る（FR-M26。下の「ウィンドウ単位」）。`monitor` とは同時に指定できない（`invalid_argument`）。省略するとモニター全体で、従来と出力は変わらない |
+| `include_owned` | boolean | いいえ | `window_id` のときだけ（`window_id` なしは `invalid_argument`）。既定 `false`。`true` で、同一プロセスで所有関係を検証できるダイアログ・メニュー・子ウィンドウも 1 枚に重ねる |
 
 出力: MCP の画像コンテンツ（`image/png` または `image/jpeg`、base64。縮小済み）と、テキストコンテンツの JSON `{ "monitor": 0, "physical": {…}, "scaled": {…}, "scale": 0.6125, "own_windows": [ {"monitor": 0, "rect": {"x": 784, "y": 0, "width": 393, "height": 442}} ] }`。
 
 `own_windows` は、撮影した時点でそのモニター上にある Nefos Remote 自身のウィンドウの範囲（無ければ空配列）。これらのウィンドウは画像に**写らず**（キャプチャ除外。NFR-S06）、入力は `input_blocked`（`own_window`）になるため、`rect`（この画像の座標。縮小座標）の範囲を避ける。画像には印を描かない（FR-M20）。範囲を取れなかったときも画像は返し、`own_windows` は空になる。
+
+**ウィンドウ単位（`window_id` つき。FR-M26。#269）**: そのウィンドウ 1 枚の画像だけを返す。ウィンドウ自身の内容を PrintWindow（`PW_RENDERFULLCONTENT`）で撮るので、**前面にならず**、**上に別のウィンドウが重なっていても対象自身の内容だけが写る**（#156 の `GroupCapturer.GrabGroup` と共通。画面の DC・モニター撮影・デスクトップの切り抜きは使わず、撮れないときもモニター撮影へ切り替えない）。リースは不要（モニター全体の `screenshot` と同じ閲覧系）。出力のテキストは次の項目が加わる（`window_id` なしでは出ない）:
+
+```json
+{ "monitor": 0, "physical": {"width": 550, "height": 320}, "scaled": {"width": 270, "height": 157}, "scale": 0.49,
+  "own_windows": [],
+  "window_id": "1001",
+  "rect": {"x": 49, "y": 39, "width": 270, "height": 157},
+  "windows": [ {"id": "1003", "relation": "owned", "rect": {"x": 220, "y": 39, "width": 98, "height": 59}},
+               {"id": "1001", "relation": "target", "rect": {"x": 49, "y": 49, "width": 196, "height": 147}} ],
+  "omitted": [ {"id": "1004", "reason": "related_cross_process"} ] }
+```
+
+- 座標: `monitor` は対象のウィンドウが最も重なるモニター（座標系の基準）、`scale` はそのモニターの縮小率、`physical` は撮れた画像の元の大きさ（物理ピクセル）、`scaled` は画像の大きさ。**`rect` は画像の左上と大きさを、そのモニターの縮小スクリーンショットの座標で表す**（`list_windows` の `rect` と同じ座標系。ただしモニターの範囲へは切り詰めない）。画像の点 `(px, py)` は縮小座標 `(rect.x + px, rect.y + py)` で、そのまま `left_click` などの `x`・`y` に使える（`monitor` を同じ値で渡す。±1 px の丸め）。ウィンドウがモニターからはみ出しているときは、はみ出した部分が負の座標かモニターの外の座標になり、そこへの入力は `invalid_coordinates`
+- `windows`: 画像に写っているウィンドウ（前面が先。`include_owned` なしでは対象 1 件）。`relation` は `target` / `owned`（所有されたダイアログ）/ `child` / `menu`。`rect` は同じ座標系
+- `include_owned: true`: 対象と**同一プロセス**で所有関係を検証できるウィンドウだけを重ねる（画像と `rect` はその外接矩形）。別プロセスのウィンドウ（`related_cross_process`。共通ダイアログなど）・所有関係を確かめられないウィンドウ（`related_unverifiable`）は自動では入れず `omitted`（`id`・`reason`）に出す。メンバーが撮れなかったとき（`capture_member_unavailable`）も撮影は失敗にせず `omitted`。`omitted` は空なら出ない
+- 拒否・失敗（ツールエラー）: キルスイッチ中は `kill_switch_active`。`window_id` が空・`monitor` との同時指定・`include_owned` だけの指定・不明な `format` は `invalid_argument`。**存在しない・閉じた・cloaked・形式が不正な `window_id`、撮る直前に閉じた・別のウィンドウに置き換わったウィンドウは `window_not_found`**。**Nefos Remote 自身のウィンドウは決して撮らず**（`input_blocked`・`detail.reason` = `own_window`。`detail.own_windows` 付き。NFR-S06）、昇格（`elevated_window`）・最小化（`target_minimized`）・同一性を確かめる値が不明、または検証前の UWP（`target_unsupported`）は `input_blocked`、PrintWindow の失敗・何も描かれなかった・撮影が 3 秒で終わらない・応答しないアプリ・ホストに `GroupCapturer` がないは `input_blocked`（`detail.reason` = `capture_unavailable`）。いずれも `detail.window_id` が付く
+- 監査: ほかの `screenshot` と同じく `kind = tool` で記録する。引数の要約に `window_id`・`include_owned`（ウィンドウのタイトル・画像は含めない）
 
 **`cursor_position`**
 
@@ -215,6 +255,20 @@ SDK の localhost 向け保護には依存せず、自前の Host / Origin 検�
 
 **`focus_window`**: `id`\*。存在しなければ `window_not_found`。
 
+**`close_window`**（FR-M33。#310 R2）
+
+| 引数 | 型 | 説明 |
+|------|----|------|
+| `window_id`\* | string | `list_windows` の `id`（HWND の 10 進） |
+
+出力: `{ "ok": true }`。ウィンドウに「閉じてください」の要求（WM_CLOSE 相当。閉じるボタンと同じ）を**投函して返る**。閉じたことは待たない（アプリが保存の確認を出す・拒否することがある）ので、`wait_for`（`state: disappear`）か `list_windows` で確かめ、確認のダイアログが出たら通常のツールで答える。
+
+- **対象はその 1 枚だけ**。プロセスの強制終了・プロセス名での一括終了（`taskkill /IM` 相当）・同じアプリの別のウィンドウへの要求は一切しない。人が使っている同名のアプリの別ウィンドウは巻き込まない。
+- **入力と同じ検査**: キルスイッチ → リース（未保持は暗黙に取得）→ 引数 → InputGuard（自ウィンドウ〔クリックスルーのオーバーレイを含む〕・昇格ウィンドウは `input_blocked`。`detail.reason` は `own_window` / `elevated_window`。この場合は何も投函しない）→ 実行。スコープ付きのリースは、ウィンドウが対象グループの外なら `input_blocked`（`outside_target_group`。その操作だけの拒否で、リースは停止しない）。存在しない・トップレベルでない `window_id` は `window_not_found`。
+- カーソルもキーボードフォーカスも動かさず、前面にもしない。ホストの実入力による一時停止（FR-M30。`input_paused`）の対象ではない。
+- **監査**: `tool.close_window` を 1 行（Control が記録）。`detail` は `window_id` だけ（タイトルは記録しない）。成功すれば画面を変える操作として、サムネイルの対象になる（スコープ付きのリースでは撮らない。FR-L14）。
+- エラー: `window_not_found`・`input_blocked`・`invalid_argument`（`window_id` が空）・`kill_switch_active`・`lease_held_by_other`・`lease_required`・`lease_revoked`・`approval_denied`・`approval_timeout`。
+
 **`clipboard_read`**: 入力なし。出力 `{ "text": "…" }`（1 MiB まで。テキスト以外は空文字）。**`clipboard_write`**: `text`\*（1 MiB まで）。
 
 **`get_ui_tree`**
@@ -225,7 +279,68 @@ SDK の localhost 向け保護には依存せず、自前の Host / Origin 検�
 | `max_depth` | integer | 既定 5、最大 20（超えると `invalid_argument`） |
 | `max_nodes` | integer | 既定 500、最大 5000（超えると `invalid_argument`） |
 
-出力: `{ "window_id": "…", "truncated": false, "root": { "id": "…", "role": "Window", "name": "…", "value": "…", "rect": {…}, "enabled": true, "children": [ … ] } }`。`rect` は縮小座標。パスワード欄は `value` を含めず `"value_redacted": true` にする。`id` は UI Automation の RuntimeId から作る参照用の文字列で、他のツールの引数には使わない。
+`element_id`（#310 R1）を指定すると、**その要素を根にした部分木だけ**を返す（根が深さ 0。`max_depth`・`max_nodes` は部分木の根から数える）。要素のウィンドウが対象になるので `window_id` は要らない（指定するなら要素のウィンドウと同じ。違えば `invalid_argument`）。要素 ID が不正なら `invalid_argument`、要素・ウィンドウがもう無ければ `stale_element`。窓全体を読まずに画面の一部だけを深く読むのに使う。出力の `window_id` は要素のウィンドウ。パスワード欄の扱い（`value_redacted`）・検査・監査（`detail.element_id`）は窓全体のときと同じ。
+
+出力: `{ "window_id": "…", "truncated": false, "root": { "id": "uie:…", "role": "Window", "control_type": "Window", "name": "…", "automation_id": "…", "class_name": "…", "patterns": ["Window"], "value": "…", "rect": {…}, "enabled": true, "offscreen": false, "children": [ … ] } }`。`rect` は縮小座標。パスワード欄は `value` を含めず `"value_redacted": true` にする。`id` は**要素 ID**（`find_ui_element` の `id` と同じ形式 `uie:<HWND>:<PID>:<RuntimeId>`。UI Automation が RuntimeId を返さない要素は空文字列）で、`stale_element` の検査つきで要素を引き直す道具の引数に使う。`control_type` は `role` と同じ値、`patterns` は対応パターン（無ければ `[]`）。
+
+**`find_ui_element`**（FR-M28。#267）
+
+| 引数 | 型 | 説明 |
+|------|----|------|
+| `window_id` | string | 対象ウィンドウ（`list_windows` の `id`。`title`・`process_name` より優先） |
+| `title` | string | ウィンドウのタイトル（`match` に従う） |
+| `process_name` | string | ウィンドウのプロセス名（例 `notepad.exe`。大文字小文字を区別しない完全一致） |
+| `name` | string | 要素の名前（`match` に従う） |
+| `automation_id` | string | 要素の AutomationId（完全一致） |
+| `control_type` | string | 要素の ControlType の名前（`Button`・`Edit`・`CheckBox` など。大文字小文字を区別しない。不明な名前は `invalid_argument`） |
+| `match` | `"exact"` \| `"contains"` | `title` と `name` の比較。既定 `exact`（大文字小文字を区別する完全一致）。`contains` は大文字小文字を区別しない部分一致 |
+| `max_results` | integer | 既定 20、最大 100（超えると `invalid_argument`） |
+| `within` | string | 祖先の要素 ID（`find_ui_element`・`get_ui_tree`・`wait_for` が返した `id`）。その**子孫**（要素自身を除く）の中だけを探す。要素のウィンドウが探す窓になるので、`title`・`process_name` は併用できず、`window_id` は要素のウィンドウと同じでなければならない（違えば `invalid_argument`）。要素・ウィンドウがもう無ければ `stale_element`（#310 R1） |
+| `nth` | integer | 一致を**浅い階層から数えた** n 番目（**0 が先頭**）の 1 件だけを返す（0〜99。範囲外は `invalid_argument`）。一致が足りなければ `elements` は空（エラーではない）。`max_results` とは併用できない（`invalid_argument`）。`within` と組み合わせると、その祖先の中での n 番目（#310 R1） |
+
+**値と伏せ字（#310 R1）**: `elements` の各要素に、Value パターンの値を `value`（空・非対応は省略）で返す。**パスワード欄は値を返さず**、`"value_redacted": true` と `rect` を返す（`get_ui_tree` と同じ。`value` キーは出ない）。`wait_for`・`ui_action` の要素には値を出さない（値を返すのは `find_ui_element` と `get_ui_tree` だけ）。**同名の要素を一意に絞る**には、`automation_id` を第一にし、無ければ `control_type`＋`name` に `within`（祖先）と `nth`（順番）を足す。`nth` を使わず複数返った結果を、呼び出し側が「一意でない」と見なして失敗にしてもよい（先頭を黙って選ばない）。
+
+ウィンドウの項目が無ければ前面のウィンドウ。複数のウィンドウに合えば Z オーダーの最上位（自ウィンドウは `title`・`process_name` では選ばれない）。`name`・`automation_id`・`control_type` の**どれか 1 つは必須**（無ければ `invalid_argument`）で、指定した項目はすべて満たす要素が合う。
+
+出力: `{ "window": { …list_windows の 1 件と同じ… }, "truncated": false, "elements": [ { "id": "uie:197382:4812:2a.1f4.3", "control_type": "Button", "name": "保存", "automation_id": "SaveButton", "class_name": "Button", "rect": {…}, "enabled": true, "offscreen": false, "visible": true, "patterns": ["Invoke"] } ] }`。`rect` は縮小座標（`get_ui_tree` と同じ変換）。`elements` は浅い階層から最大 `max_results` 件で、一致がまだある・走査（20,000 節点）を打ち切ったときは `truncated: true`。`visible` は、`offscreen` でなく、矩形がモニター上にあること。`patterns` は `Invoke`・`Value`・`Toggle`・`SelectionItem`・`ExpandCollapse`・`Scroll`・`ScrollItem`・`RangeValue`・`Window`・`Text`・`Selection` のうち対応するもの。`id` は `get_ui_tree` の `id` と同じ形式の要素 ID で、要素・ウィンドウが消える、または同じ HWND を別のプロセスが使うと無効になる（受け取る道具は `stale_element`）。読み取りだけで入力しない。値・テキスト本文は返さない。
+
+エラー: `kill_switch_active`・リースのエラー（`get_ui_tree` と同じ。暗黙の取得を試みる）、`invalid_argument`（要素の項目が無い・`control_type`・`match`・`max_results` が不正）、`window_not_found`（合うウィンドウが無い）、`input_blocked`（`own_window`。`window_id` が自ウィンドウ、または前面が自ウィンドウ。`detail.own_windows` つき）。
+
+**`wait_for`**（FR-M29。#266）
+
+| 引数 | 型 | 説明 |
+|------|----|------|
+| `window_id` / `title` / `process_name` | string | ウィンドウの探し方（`find_ui_element` と同じ）。要素を待たないときは、どれか 1 つが必須 |
+| `name` / `automation_id` / `control_type` | string | 要素の探し方（`find_ui_element` と同じ）。1 つでも指定すると、その窓の中の要素を待つ。窓の項目が無ければ前面のウィンドウ |
+| `match` | `"exact"` \| `"contains"` | `title` と `name` の比較（既定 `exact`） |
+| `state`\* | `"appear"` \| `"disappear"` | 現れるまで / 消えるまで |
+| `timeout_ms`\* | integer | 待つ上限。1〜60,000（範囲外は `invalid_argument`） |
+| `interval_ms` | integer | 確認の間隔。既定 500、100〜5,000 |
+
+最初の確認は待たずに行い、以後 `interval_ms` ごとに確かめる。キルスイッチが発動したら `kill_switch_active` ですぐ止まり、ツール呼び出しの取り消し・タイムアウトでも止まる（ツールのタイムアウトは `timeout_ms` の分だけ長い）。
+
+出力（成功とタイムアウトのどちらも**ツールの成功**。`isError` は付かない）: `{ "state": "appear", "target": "window" \| "element", "matched": true, "timed_out": false, "waited_ms": 1500, "window": { …list_windows の 1 件と同じ… }, "elements": [ …find_ui_element の要素と同じ… ] }`。成功時、`appear` は `window`（要素を待つときはその要素を含む窓）と、要素を待つときの `elements`（一致した要素。最大 20）を次の操作用に返す。`disappear` の成功は `window`・`elements` を含まない。タイムアウトは `matched: false`・`timed_out: true` で、`candidates: { "windows": […], "elements": […] }`（各最大 20 件。欠けたら `truncated: true`）を付ける: `appear` は近い候補（指定した項目のどれか 1 つに当たるものが先。ウィンドウ待ちは無ければ見えているウィンドウ、要素待ちは窓があればその窓の近い要素・窓が無ければ見えているウィンドウ）、`disappear` は消えずに残っている対象。要素を待つときの `window` は探した窓（無ければ省略）。自ウィンドウは候補に出さない。
+
+エラー: `find_ui_element` と同じ。加えて、`window_id` で指した窓が無いまま `appear` を待つのは現れないので、待たずに `window_not_found`（`disappear` は窓が無ければ成立）。読み取りだけで入力しない。
+
+**`ui_action`**（FR-M31。#268）
+
+| 引数 | 型 | 説明 |
+|------|----|------|
+| `element_id` | string | 必須。`find_ui_element`・`get_ui_tree`・`wait_for` が返した要素 ID（`uie:<HWND>:<PID>:<RuntimeId>`） |
+| `action` | string | 必須。`invoke`（Invoke）・`set_value`（Value の SetValue）・`toggle`（Toggle）・`select`（SelectionItem の Select）・`expand` / `collapse`（ExpandCollapse）・`scroll_into_view`（ScrollItem の ScrollIntoView。画面外の要素を、スクロールできる親の中で見える位置へ動かす。引数なし）・`set_range_value`（RangeValue の SetValue。スライダー・スピナーの値を `number` にする）。大文字小文字は区別しない（#278） |
+| `value` | string | `set_value` だけ必須（空文字列も有効で、内容を空にする）。ほかの操作では指定すると `invalid_argument`。10,000 文字まで |
+| `number` | number | `set_range_value` だけ必須（`0` も有効）。有限の数（`NaN`・`Infinity` は `invalid_argument`）。要素の最小値・最大値の外は**丸めず** `invalid_argument`（`detail.minimum`・`detail.maximum`）。ほかの操作では指定すると `invalid_argument`（#278） |
+| `state` | string | `toggle` だけ任意: `on` / `off`（その状態にする。すでにそうなら何もしない）。省略は今の状態から 1 つ進める。ほかの操作では `invalid_argument` |
+
+出力: `{ "ok": true, "action": "toggle", "element": { …find_ui_element の要素 1 件と同じ（`id`・`control_type`・`name`・`automation_id`・`rect`〔縮小座標〕・`enabled`・`patterns` など。値は含めない）… }, "changed": true, "state": "on" }`。`changed` は UI Automation の操作を実際に呼んだか（`false` はすでにその状態）。`state` は `toggle`（`on` / `off` / `indeterminate`）・`expand` / `collapse`（`expanded` / `collapsed` / `partially_expanded` / `leaf`）・`select`（`selected` / `not_selected`）だけに付く。
+
+- **カーソルもキーボードフォーカスも動かさず、`SendInput`（キー入力・クリック）にも切り替えない。** 要素がそのパターンを持たなければ `pattern_unsupported`（`detail.supported` に対応パターン。`click`・`type` を選び直す）。
+- **入力と同じ検査**: キルスイッチ → リース（未保持は暗黙に取得。承認が要るクライアントは承認待ち。ツールのタイムアウトは他のリース取得ツールと同じ 90 秒）→ 引数 → InputGuard（要素のウィンドウが自ウィンドウ〔クリックスルーのオーバーレイを含む〕・昇格ウィンドウなら `input_blocked`。`detail.reason` は `own_window` / `elevated_window`。昇格したアプリへ UI Automation が届かないときは `access_denied`）。スコープ付きのリースは、要素のウィンドウが対象グループの外なら `input_blocked`（`outside_target_group`。その操作だけの拒否）。
+- **エラー**: `pattern_unsupported`・`stale_element`・`element_disabled`・`element_read_only`・`ui_action_failed`・`input_blocked`・`invalid_argument`・`window_not_found`・`kill_switch_active`・`lease_held_by_other`・`lease_required`・`lease_revoked`・`approval_denied`・`approval_timeout`。
+- **監査**: `tool.ui_action` を 1 行（Control が記録）。`detail` は `action`・`element_id`・`text_len`（`set_value`）・`control_type`・`automation_id`・`changed`・`result_state`。要素の名前・値は記録しない。`set_value` の本文は設定 `audit.record_text` が `true` のときだけ `text` に残し、パスワード欄の値はどの設定でも残さない（FR-AU03）。`set_range_value` の数は、既定では記録せず、`audit.record_text` が `true` のときだけ `number`（数のまま）に残す（パスワード欄・要素を特定できなかったときは残さない）。`scroll_into_view` は引数が無いので `detail` に追加の項目は無い（#278）。
+- ホストの実入力による一時停止（FR-M30。`input_paused`）の対象ではない: カーソル・フォーカスを動かさないので、ホストの人が操作している間も（キルスイッチ・リース・InputGuard の検査どおりに）動く。
+- **WebView2（Vue の画面）・ブラウザ**: ボタン・リンクの `invoke` は通常動く。`set_value` は Chromium のアクセシビリティ経由の `SetValue` で、ページの `input` イベントを起こさず、`v-model` などが変更に気づかないことがある（実機で確認する）。効かなければ `left_click` で欄を選んで `type` を使う。Web コンテンツの UI Automation への公開は、`--force-renderer-accessibility` などの起動引数が要る場合がある。名前は `aria-label` などから付く。
 
 #### リース
 
@@ -233,7 +348,13 @@ SDK の localhost 向け保護には依存せず、自前の Host / Origin 検�
 |--------|------|
 | `acquire_control` | `get_control_status` と同じ（成功すると `held`）。承認が必要でなければ `idle → held`。承認が必要な場合（承認モード。M3 から）は `idle → pending_approval` にして、ホストの結果を待つ（最大 60 秒）。拒否は 403 `approval_denied`、60 秒の無応答は 408 `approval_timeout`（§2。ツールエラー。どちらも `idle` に戻る）。拒否・タイムアウトの直後 30 秒は、同じクライアントの取得を承認なしで `approval_denied` にする（クールダウン）。他者が保持中、または他者が承認待ちなら `lease_held_by_other`。暗黙の取得（入力系のツール・`launch_app`）も同じに承認を待ち、同じコードで失敗する（承認を待てるよう、リースを取得しうるツールのタイムアウトは 90 秒で、それ以外の 30 秒より長い）。`launch_app` に呼び出しごとの承認は無く、承認はリース取得時の 1 回だけ |
 | `release_control` | `{ "ok": true }`。保持者でなければ何もしない |
-| `get_control_status` | `{ "state": "idle" \| "pending_approval" \| "held", "holder": { "kind": "mcp" \| "web" \| "agent", "label": "…", "task_id": "…" }, "mine": true, "idle_remaining_sec": 240 }`（`holder` と `idle_remaining_sec` は `held` のときだけ）。`pending_approval`（M3）は承認待ちで、`holder` は出さず、`mine` は承認待ちの要求者が自分のセッションかどうか。`state` が `held` のとき `mine` は保持者が自分かどうか。`holder.kind` は `mcp` / `web`（M2 から）/ `agent`（M4 から。`run_task` のタスクの実行中。依頼した本人にも保持者は `agent` なので `mine` は `false`）。`task_id` は `agent` のときだけ出る（`lease_held_by_other` の `holder` には出さない）。強制剥奪された直後は `idle` |
+| `acquire_control`（`window_id` つき。#310 R3） | リースを**ウィンドウ 1 枚**（`list_windows` の `id`。と、それが所有するダイアログ・メニューなどの関連ウィンドウ）に束縛して取得する（入力スコープ。FR-L09〜L14）。入力は束縛した窓だけに届き、ほかの窓へは `input_blocked`（`outside_target_group`・`target_not_foreground` など。FR-L10）、クリップボードは書き込みだけ（読み取りは `clipboard_out_of_scope`。FR-L13）。束縛の時点で、一覧にない窓は `window_not_found`、昇格・最小化・検証前の種類（UWP など）・撮影できない窓は `input_blocked`（`detail.reason`）。束縛は固定で、変えるには `release_control` して取り直す。承認・クールダウン・キルスイッチは通常の取得と同じ。**使えるかは initialize の `capabilities.experimental["puppet-remo"].scoped_lease` で分かる**（下の「機能の宣言」）。`false` の構成では `invalid_argument`（`detail.reason` = `scoped_lease_unsupported`）で何も取得せず、`window_id` なしの `acquire_control` を使う |
+| `resume_target`（#310 R3） | 入力なし。`halted`（`get_control_status` の `scope.state`）になったスコープ付きのリースを、**保持者の明示的な操作で**再開する（FR-L12）。全条件（窓の同一性・状態、対象グループの求め直し、前面とフォーカスが対象グループの中、撮影できること）を確かめ直し、すべて通ったときだけ戻る。出力 `{ "state": "active", "members": 2, "notices": ["capture_partial"] }`（`notices` は通知で、あるときだけ）。通らなければ `input_blocked`（`detail.reason` が通らなかった条件。例 `target_not_foreground`。リースは `halted` のまま）。自動では前面にしない（先に `focus_window`）。`target_closed`・`target_replaced`・`target_unsupported` で止まったものは再開できず、`release_control` して取り直す。`active` のリースには何もしない。スコープなしのリースは `invalid_argument`。リースの保持者でなければ `lease_required` / `lease_held_by_other`。`scoped_lease` が `false` の構成では `acquire_control` の `window_id` と同じ `invalid_argument` |
+| `get_control_status` | `{ "state": "idle" \| "pending_approval" \| "held", "holder": { "kind": "mcp" \| "web" \| "agent", "label": "…", "task_id": "…" }, "mine": true, "idle_remaining_sec": 240 }`（`holder` と `idle_remaining_sec` は `held` のときだけ）。`pending_approval`（M3）は承認待ちで、`holder` は出さず、`mine` は承認待ちの要求者が自分のセッションかどうか。`state` が `held` のとき `mine` は保持者が自分かどうか。`holder.kind` は `mcp` / `web`（M2 から）/ `agent`（M4 から。`run_task` のタスクの実行中。依頼した本人にも保持者は `agent` なので `mine` は `false`）。`task_id` は `agent` のときだけ出る（`lease_held_by_other` の `holder` には出さない）。強制剥奪された直後は `idle`。ホストの実入力による一時停止中（FR-M30。#270）は、これらに加えて `"paused": true`・`"paused_reason": "host_input"`・`"paused_since"`・`"resumes_at"`（RFC 3339。ホストの入力が続かなければ再開する時刻）・`"resumes_in_ms"` が付く。停止していなければ `"paused": false` だけ。リースの状態（`state` など）は変わらない |
+
+`get_control_status` の `scope`（#310 R3）: リースがウィンドウ 1 枚に束縛されているとき（`held`）だけ `"scope": { "window_id": "132456", "process_name": "notepad.exe", "state": "active" \| "halted", "halt_reason": "…", "members": 2 }` を出す（`halt_reason` は `halted` のときだけ。`members` は束縛した時点の対象グループの窓の数）。束縛していないリースでは `scope` を出さない。`halted` の間は一切の入力を `input_blocked`（`target_halted`）で拒否し、`resume_target` で戻す。
+
+**機能の宣言（#310 R3）**: initialize の結果の `capabilities.experimental["puppet-remo"]` に、この版の機能の有無を返す: `{ "scoped_lease": true, "close_window": true, "ui_tree_element_id": true, "find_ui_element_value": true }`。`scoped_lease` は構成で決まる（ホストの撮影の実装がウィンドウ単位の撮影〔PrintWindow〕を持つときだけ `true`。**実機での成立性は未確認**〔smoke-windows.md §3.10〕で、撮れなければ束縛後の最初の入力の前に `capture_unavailable` で安全に停止する）。残りは、この版が持つ道具の宣言（常に `true`）。クライアントは `scoped_lease` が `false` のとき `acquire_control` の `window_id` と `resume_target` を使わず、`window_id` なしのリース＋ `ui_action` ＋ `close_window` ＋ `get_ui_tree` の `element_id` ＋ `find_ui_element` で続ける（これらは `scoped_lease` に依存しない）。
 
 #### アプリ起動（M1.5）
 
@@ -285,6 +406,52 @@ SDK の localhost 向け保護には依存せず、自前の Host / Origin 検�
 - `detail` の内容（試行・結果の行で共通。#88）: `app_id`（指定があったとき）、`path`（指定があり、形の検査を通ったものだけ。呼び出し側が渡した綴りのまま、1,024 文字で切る）、`label`（許可リストの行を引けたとき）、`launch_mode`（ブラックリスト方式のときだけ値は `"denylist"`。ホワイトリスト方式は従来どおり記録しない）、`resolved_path`（ブラックリスト方式の `path` 指定の起動だけ。`AppLauncher.Resolve` が返した実体のパス〔リンク・ジャンクション・8.3 短縮名を解決済み〕。許可・拒否のどちらの行にも付く。1,024 文字までに切り詰める）、`resolve_failed: true`（同じく `path` 指定で、解決できなかったとき。`resolved_path` は付かず、理由は `reason`）（#173）。ホワイトリスト方式・`app_id` 指定の起動の記録は変えない。引数・作業ディレクトリは受け取らないので記録しない。`app_denied` は結果が `denied`・`error_code = app_denied`。
 - すべての結果（成功・拒否・失敗）を監査に追記する（FR-AU06）。入力スキーマに合わない呼び出し（型違い・追加のプロパティ。`app_id` / `path` はどちらも任意なので、欠落はスキーマ違反ではない）は SDK が実行前に拒否するため `Control.Launch` に届かない。この場合は MCP の受信ミドルウェアが `tool.launch_app`（`denied`・`error_code = invalid_argument`、`detail` なし。拒否された値は記録しない）を 1 件追記する。一方、リクエストの形の不備（`app_id` と `path` の同時指定・どちらも無し・ホワイトリスト方式での `path`）はスキーマを通って `Control.Launch` に届き、そこで `tool.launch_app`（agent は `agent.step`）に `denied`・`error_code = invalid_argument` として追記する（試行の行は書かない）。`list_launchable_apps` も `tool.list_launchable_apps` として追記する
 
+#### ファイル転送（FR-M27。#264）
+
+ビルド成果物を Windows に置く・ログや設定ファイルを取り出すための道具。**扱えるのは、ホスト所有者がホスト GUI の設定画面で決めた置き場所（既定 `%LOCALAPPDATA%\PuppetRemo\inbox`。なければ作る）の中だけ**で、置き場所と上限（1 ファイル・全体）を MCP から知る・変える経路は無い（入出力・エラー・`instructions` にホストの絶対パスは出ない）。設定は §7.3 の `PUT /settings`（`file_transfer.root`・`file_transfer.max_file_bytes`・`file_transfer.max_total_bytes`）。
+
+**パス**（4 つのツールで共通）: 置き場所からの相対パスだけ。区切りは `/` でも `\` でもよい。次は `invalid_argument` で拒否する: 空・200 文字（UTF-16）超・制御文字、`..` と `.` の要素・空の要素（`a//b`・末尾の区切り）、絶対パス（先頭の区切り）・UNC・デバイスパス（`\\?\`・`\\.\`）、`:` を含むもの（`C:\x`・`C:x`・代替データストリーム `a.txt:s`）、末尾がドットか空白の要素、`<>"|?*` を含む要素、予約デバイス名（CON・PRN・AUX・NUL・COM1〜9・LPT1〜9 など。拡張子付き・フォルダの要素も）、1 要素 255 文字超。**さらに実体で確かめる**: 置き場所の途中・末尾のどこかにシンボリックリンク・ジャンクション・リパースポイント（`FILE_ATTRIBUTE_REPARSE_POINT`）があれば、先が中でも外でも `invalid_argument`（1 要素ずつ `Lstat` し、リンクをたどらずに開き〔Windows は `FILE_FLAG_OPEN_REPARSE_POINT`、それ以外は `O_NOFOLLOW`〕、開いたあとにもう一度確かめて、検査と使用の間のすり替えを狭める）。デバイス・ソケットなどの特殊なファイルも拒否する。リンクは `list_files` にも出さない。
+
+**1 回の呼び出しの大きさ**: 本文は MCP の要求の上限（1 MiB）に収まるよう、**1 回 524288 バイト（base64 にする前）まで**。それより大きいファイルは、`put_file` の `offset` で分けて送り、`get_file` の `offset` で分けて取る。
+
+**`put_file`**: 入力 `{ "path", "content_base64", "offset"? }`（`content_base64` は標準の base64〔パディングあり〕。空でもよい）。`offset` が 0（既定）なら新規作成（同名の通常ファイルは置き換える。途中のフォルダは作る）。0 より大きい値は、**すでにあるファイルの大きさがちょうど `offset` のときだけ**、その末尾への追記（違えば `conflict`。新規のファイルに 0 以外は `conflict`）。出力 `{ "ok": true, "path", "size", "sha256" }`: `size` と `sha256`（SHA-256。16 進の小文字）は**書いたあとのファイル全体**のもの（分割して送ったときは、ここまでの全体）。クライアントは自分で計算した値と照らして検証できる。書き込みは直列化され、上限（`file_too_large`・`file_store_full`）を超えるときは何も書かず、新規に作りかけたファイルも残さない。分割の転送の途中のファイルは、置き場所の中に（途中の大きさのまま）見える。
+
+**`get_file`**（ro）: 入力 `{ "path", "offset"?, "length"? }`（`length` の既定・上限は 524288）。出力 `{ "path", "offset", "length", "size", "sha256", "eof", "content_base64" }`: `length` は返したバイト数、`size`・`sha256` は**ファイル全体**のもの（読んだ範囲ではない）、`eof` は返した範囲の末尾がファイルの末尾であること。`offset` がファイルの大きさを超えれば `invalid_argument`（ちょうど大きさなら空）。フォルダは `invalid_argument`、無ければ `file_not_found`。
+
+**`list_files`**（ro）: 入力 `{ "path"? }`（フォルダ。省略は置き場所そのもの）。出力 `{ "path", "entries": [ { "path", "type": "file" | "dir", "size", "modified" } ], "truncated" }`: 直下だけ（再帰しない）、名前の昇順、最大 1000 件（超えた分は切り捨てて `truncated: true`）。`path` は置き場所からの相対パス（`/` 区切り）、`modified` は RFC 3339（UTC）、フォルダの `size` は 0。置き場所がまだ無ければ空の一覧。
+
+**`delete_file`**: 入力 `{ "path" }`。ファイルまたは**空の**フォルダを消す（中身のあるフォルダは `conflict`）。出力 `{ "ok": true, "path", "size" }`（`size` は消したファイルの大きさ。フォルダは 0）。無ければ `file_not_found`。
+
+- 検査の順序は固定で、1 つでも失敗したら何もしない: キルスイッチ（`kill_switch_active`。ミドルウェア連鎖の 3 に加えて、書き込み・削除の直前にも再確認する）→ 操作リース（未保持の `mcp` は暗黙に取得する〔承認が必要なクライアントは承認を待つ。`approval_denied`・`approval_timeout`〕。他者が保持中・承認待ちは `lease_held_by_other`。ウィンドウに束縛されたリース〔#156〕では `input_blocked`〔`detail.reason` = `file_out_of_scope`〕。**4 つとも**リースが要る）→ 設定（置き場所・上限）の読み取り → 引数の検査 → 実行。リースを取りうるツールなので、タイムアウトは `LeaseToolTimeout`（`launch_app` などと同じ）。
+- 置き場所の設定が壊れている（文字列でない・形が不正）、またはアプリのデータフォルダ（`%LOCALAPPDATA%\puppet-remo`。DB・ログ）と重なるときは、既定の場所へ切り替えず `invalid_argument` で使えない（fail closed）。上限の設定が不正な値のときは既定値（100 MiB・1 GiB）を使い、運用ログに警告を出す。
+- エラー: `invalid_argument`（パス・本文・offset の不備、1 回の上限超え）、`conflict`、`file_not_found`、`file_too_large`、`file_store_full`、`lease_held_by_other`、`approval_denied`、`approval_timeout`、`kill_switch_active`、`input_blocked`。ホストの絶対パス・OS のエラーの中身はエラーに載せない（想定外の失敗は `internal`）。
+- 監査（FR-AU01）: 4 つとも `service.FileTransfer` が `tool.put_file` / `tool.get_file` / `tool.list_files` / `tool.delete_file`（`kind` = `tool`）を 1 行ずつ記録する（mcp 層は記録しない）。`detail` は `path`（置き場所からの相対パス。拒否した呼び出しは渡された綴りを 256 文字まで）・`put_file`: `offset`・`length`・成功時は `size`・`sha256`、`get_file`: `offset`・成功時は `length`・`size`・`sha256`、`list_files`: 成功時は `count`・`truncated`、`delete_file`: 成功時は `size`。**ファイルの中身は記録しない**（`audit.record_text` の設定にも依らない）。`result` は成功が `ok`、`invalid_argument`・キルスイッチ・リース・承認の拒否が `denied`、それ以外の失敗が `error`。
+- ホストの実入力による一時停止（FR-M30。`input_paused`）の対象ではない: 4 つのツールは画面の入力ではないので、ホストがマウス・キーボードを使っている間も（キルスイッチ・リースの検査どおりに）動く。
+- 置き場所の中のファイルをホスト上の他の機能が参照するための窓口として、`service.FileTransfer.ResolveInRoot(rel)`（同じパス規則・リンクの拒否で実体の絶対パスを返す。リースは見ない）を持つ。
+
+
+#### コマンド実行（FR-M32。#265）
+
+QA で、バージョン・ファイルの有無・プロセス・通信の確認や、ファイル転送で置いたインストーラーの実行を、画面操作なしでするための道具。**ホスト所有者の許可リスト（ホストの JSON ファイル。MCP からは変えられない）にある項目だけ**を実行し、終了コード・stdout・stderr を返す。**既定はオフ**（ホスト GUI の設定画面。`command.enabled`）で、オフのときは `command_disabled`。ON/OFF・許可リストの場所・許可リストの中身（実行ファイルのパス・固定の引数）を MCP から知る・変える経路は無い。許可リストの書き方・例は [docs/operations/command-allowlist.md](../operations/command-allowlist.md)。
+
+**`list_commands`**（ro・リース不要）: 入力なし。出力 `{ "commands": [ { "name", "description", "params": [ { "name", "type", "min"?, "max"?, "values"?, "pattern"?, "max_length"?, "extensions"? } ], "timeout_sec", "max_output_bytes" } ] }`。**有効な項目だけ**を名前の昇順で返す（`params` は項目が受け取る引数の定義で、無ければ `[]`）。実行ファイルのパス・固定の引数・作業フォルダは返さない。キルスイッチ・オフ・許可リストの不備は `run_command` と同じ。
+
+**`run_command`**: 入力 `{ "name", "args"? }`。`name` は許可リストの項目の名前（完全一致）、`args` は項目が定義した引数（`params`）の値の対応表で、**すべて必須・余計なものは不可**（数値は JSON の数値〔数字だけの文字列も可〕、ほかは文字列）。**コマンドライン・シェル・実行ファイルを渡す入力は無い**: 入力スキーマは `name` と `args` だけで、追加のプロパティは SDK が実行前に拒否し（`tool.run_command` の `denied`・`invalid_argument` として監査に残す。値は残さない）、コマンドを起こさない。
+
+出力 `{ "ok": true, "name", "exit_code", "timed_out", "duration_ms", "stdout", "stdout_encoding", "stdout_base64"?, "stdout_truncated", "stderr", "stderr_encoding", "stderr_base64"?, "stderr_truncated" }`。
+
+- 非 0 の終了コードはエラーではなく結果（`ok: true`）。タイムアウト（項目の `timeout_sec`。既定 30 秒・上限 600 秒）はエラーではなく結果で、プロセスを（Windows ではジョブオブジェクトで子孫ごと）終了させ、`timed_out: true`・`exit_code: -1`。
+- 出力は stdout・stderr それぞれ項目の `max_output_bytes`（既定 64 KiB・上限 512 KiB）まで保持し、超えた分は捨てて `*_truncated: true`（途中で切れた文字は落とす）。
+- 文字列は UTF-8。`*_encoding` は `utf-8`、BOM つき UTF-16 を直したときの `utf-16le`、どちらでもない（日本語環境の CP932 など）ときの `binary`。`binary` のときだけ、文字列は不正なバイトを U+FFFD にしたもの（欠ける）で、**元のバイト列を `*_base64` で返す**。
+- 起動は**シェルを使わず**、実行ファイルを引数の配列で直接起こす（`cmd /c`・`powershell -Command` の自由文・パイプ・リダイレクトは無い。`&`・`$(...)`・`|` などは渡してもただの文字）。差し込みの値は 1 つの引数の中に入るだけで、分割・再解釈されない。標準入力は空・ウィンドウなし・環境変数は最小限。
+- 引数の型: `int`（`min`〜`max`）・`enum`（`values` のどれか）・`string`（`pattern` に全体一致・`max_length` 以下。先頭に置く差し込みは `-`・`/` で始まれない）・`inbox_path`（ファイル転送の置き場所の中の実在する通常ファイルの相対パス。`extensions` のどれかの拡張子。`FileTransfer.ResolveInRoot` で、`put_file` と同じ規則〔`..`・絶対パス・UNC・ドライブ指定・`:`・予約名・リンク経由・置き場所の外を拒否〕のまま実体の絶対パスにして渡す）。合わない値・足りない引数・余計な引数は `invalid_argument`（メッセージに値は載せない）。
+- 許可リストの読み込み（呼び出しのたびに読み直す）は、1 項目でも不備があれば全体を `command_allowlist_invalid` で使えなくする（fail closed）。拒否する不備: 実行ファイルが相対パス・UNC・デバイスパス・`.bat` `.cmd` などのスクリプト・ショートカット、`cmd.exe`・`powershell.exe`・`pwsh.exe`・`wscript.exe`・`cscript.exe`・`mshta.exe` などのシェル・スクリプトホストを実行ファイルにしつつ `string`・`inbox_path` の差し込みを使う項目、未定義・未使用の差し込み、パターンのない `string`、範囲のない `int`、未知のキー、重複した名前、範囲外のタイムアウト・上限。許可リストのファイル・実行ファイル・作業フォルダがファイル転送の置き場所の中にあるものも使えない（`put_file` で差し替えられるため）。
+- 検査の順序は固定で、1 つでも失敗したら何も起動しない: キルスイッチ（`kill_switch_active`。起動の直前にも再確認）→ ON/OFF（`command_disabled`。操作リースは取りに行かない）→ 操作リース（未保持の `mcp` は暗黙に取得する〔承認が必要なクライアントは承認を待つ。`approval_denied`・`approval_timeout`〕。他者が保持中は `lease_held_by_other`。ウィンドウに束縛されたリース〔FR-L09〜L14〕では `input_blocked`・`detail.reason` = `command_out_of_scope`）→ 許可リスト（`command_allowlist_invalid`）→ 名前（無い・無効な項目は `command_not_found`）→ 引数（`invalid_argument`・`file_not_found`）→ 実行（同時に 4 つまで。超えると `conflict`。起動できなければ `command_start_failed`）。実行中のコマンドは、キルスイッチの発動で終了させる。ホストの実入力による一時停止（FR-M30）の対象外（入力を注入しないため）。
+- ツール呼び出しのタイムアウトは、リースを取得しうるツールの 90 秒に、項目のタイムアウトの上限 600 秒を足す（承認待ちのあとに最大の実行時間が残る）。
+- 監査（FR-AU01）: `service.CommandExec` が `tool.run_command` / `tool.list_commands`（`kind` = `tool`）を 1 行ずつ記録する（mcp 層は記録しない。スキーマ違反の拒否だけ mcp 層が記録する）。`run_command` の `detail`: `name`・`args`（呼び出し側が渡した値。検査の前の値で、1 つ 128 文字・16 個で切る。文字列・数値以外は型名だけ）・成功時は `exit_code`・`timed_out`・`stdout_bytes`・`stderr_bytes`・`stdout_truncated`・`stderr_truncated`。`list_commands` の `detail`: `count`。**stdout・stderr の中身と実行ファイルのパスは記録しない**。`result`: `ok`（非 0 の終了コード・タイムアウトを含む）/ `denied`（オフ・名前なし・`invalid_argument`・キルスイッチ・リース・承認の拒否）/ `error`。string の差し込みに秘密を渡さないこと（値が監査に残る）。
+- エラー: `command_disabled`、`command_not_found`、`command_allowlist_invalid`、`command_start_failed`、`invalid_argument`、`file_not_found`、`conflict`、`lease_held_by_other`、`approval_denied`、`approval_timeout`、`kill_switch_active`、`input_blocked`。ホストの絶対パス・許可リストの中身・OS のエラーの中身はエラーに載せない。
+
+
 #### 内蔵エージェント
 
 **`run_task`**（FR-G02）
@@ -296,7 +463,7 @@ SDK の localhost 向け保護には依存せず、自前の Host / Origin 検�
 | `max_duration_sec` | integer | いいえ | 実行時間の上限（秒）。設定値以下のみ |
 | `window_id` | string | いいえ | `list_windows` の `window_id`。指定すると、エージェントが見る画像と操作を、その 1 ウィンドウ T と、所有関係を検証できる同一プロセスのダイアログ・メニューに限る（#158。FR-G04・G06・G07。**実機未確認**（成立性ゲート待ち。docs/operations/smoke-windows.md §3.10））。省略すると画面全体（従来どおり） |
 
-出力（即時）: `{ "task_id": "01J…", "status": "pending_approval" | "running" }`。長時間実行になるため、完了は `get_task` で確認する（1 回の MCP 呼び出しは 1 秒以内に返る。NFR-P08）。エージェント無効・選んだ接続方式が使えない状態なら `agent_disabled`（接続方式 `chatgpt` のときは `detail.reason` が §2 の 4 種のいずれか。FR-G01）、他者がリースを保持していれば `lease_held_by_other`、キルスイッチ中は `kill_switch_active`。`prompt` が空・10,000 文字（rune）超、`max_steps` / `max_duration_sec` が 1 未満・設定値超は `invalid_argument`（`prompt` の欠落・型違いは SDK が入力スキーマで拒否する）。**接続方式は呼び出し側が指定できない**（ホスト GUI の設定 `agent.connection` で決まり、タスクの開始時に固定される。FR-G25）。
+出力（即時）: `{ "task_id": "01J…", "status": "pending_approval" | "running" }`。長時間実行になるため、完了は `get_task` で確認する（1 回の MCP 呼び出しは 1 秒以内に返る。NFR-P08）。エージェント無効・選んだ接続方式が使えない状態なら `agent_disabled`（接続方式が `openai_api_key` `chatgpt` `chatgpt-codex` のいずれでも使えない状態のときは `detail.reason` が §2 の値のいずれか。FR-G01）、他者がリースを保持していれば `lease_held_by_other`、キルスイッチ中は `kill_switch_active`。`prompt` が空・10,000 文字（rune）超、`max_steps` / `max_duration_sec` が 1 未満・設定値超は `invalid_argument`（`prompt` の欠落・型違いは SDK が入力スキーマで拒否する）。**接続方式は呼び出し側が指定できない**（ホスト GUI の設定 `agent.connection` で決まり、タスクの開始時に固定される。FR-G25）。
 
 **`window_id` つきの `run_task`**（#158）: 開始時に、自ウィンドウ・昇格ウィンドウ・最小化・検証前の UWP は `input_blocked`（`detail.reason` = `own_window` / `elevated_window` / `target_minimized` / `target_unsupported`）、一覧にない対象は `window_not_found`（`detail.reason` = `target_closed`）、プロセス名が設定 `agent.deny_processes` に当たる対象は `input_blocked`（`detail.reason` = `denied_process`）でタスクを開始しない（行もリースも作らない）。開始できたタスクは種別 `agent` のリースを T に束縛して動き、実行中に T の移動・リサイズ（`target_moved`）・置き換え（`target_replaced`）・閉鎖（`target_closed`）、前面・フォーカス・座標の最上位が T と関連ウィンドウの外（`target_not_foreground` / `target_obscured` / `outside_target_group` / `related_cross_process` / `related_unverifiable` / `unrelated_same_process`）、T または検証できたメンバーの撮影失敗（`capture_unavailable` / `capture_member_unavailable`。モニター撮影には切り替えない）はタスクを `failed`（`error_code = input_blocked`。理由は監査 `agent.task_end` の `detail.block_reason`）にする。再開は無い（新しいタスクで取り直す）。メニュー・ダイアログの出入りだけは失敗ではなく、残りのアクションを実行せずに新しい画像から計画し直す（監査 `agent.batch_yielded`。FR-G04）。`monitor` を伴う座標は `invalid_argument` で失敗する。クリップボードの規則は FR-L12（エージェントの `computer` ツールにクリップボード操作は無く、直接の `ClipboardRead` は `clipboard_out_of_scope`）。`get_task` には `target`（`{ "window_id", "process", "pid" }`。ウィンドウのタイトルは含めない）が付く（`window_id` なしのタスクでは省略）。
 
@@ -317,8 +484,8 @@ SDK の localhost 向け保護には依存せず、自前の Host / Origin 検�
 
 - `status` は FR-G03 の状態。終了状態では `finished_at` が入る
 - `result_text` は最終回答（`completed` のみ。10,000 文字で切り詰め）。`note` には `completed` がモデルの申告であり成否の検証は呼び出し側の責任であることを記す（FR-G13）
-- `error_code`: `failed` のときの理由（`input_blocked` / `judge_denied` / `approval_denied` / `safety_check_denied` / `unsupported_action` / `openai_error` / `invalid_coordinates`（モデルが縮小画像の外の座標を返した）など。接続方式 `chatgpt` の失敗は `chatgpt_usage_limit`（使用量の上限）/ `chatgpt_unauthorized`（認可切れ・401）/ `chatgpt_error`（その他の ChatGPT 経路のエラー。ネットワーク・タイムアウト・5xx・`subscription_sharing_*` のうち上限・認可切れ以外・`response.incomplete`・ストリームの中断）。FR-G29・G30。`openai_error` は使わない）。リースの喪失（強制剥奪・アイドルタイムアウト）・リース承認待ち中のキルスイッチはエラーではなく `status = cancelled`（`error_code` は `null`）。ChatGPT のプラン経路の解除（FR-G29）による中断も `cancelled`（`error_code` は `null`。理由は監査 `agent.task_end` の `reason = chatgpt_signout`）
-- `fast_steps` / `openai_steps`: 高速パス（Jev が候補表から選んだ手）と OpenAI のコンピューター操作ループで実行したステップ数（FR-G23）。`step_count = fast_steps + openai_steps`（高速ステップも `max_steps` に数える）。高速パスを使わなかったタスクは `fast_steps = 0`。**接続方式 `chatgpt` のタスクは、Responses API の呼び出し 1 回を `openai_steps` の 1 に数える**（経路名は `openai` のまま。高速パスは動かないので `fast_steps = 0`・`handoff_reason = null`）。`connection`: タスクの接続方式（`chatgpt` / `openai_api_key`。FR-G25。開始時に固定）
+- `error_code`: `failed` のときの理由（`input_blocked` / `judge_denied` / `approval_denied` / `safety_check_denied` / `unsupported_action` / `openai_error` / `invalid_coordinates`（モデルが縮小画像の外の座標を返した）など。接続方式 `chatgpt` の失敗は `chatgpt_usage_limit`（使用量の上限）/ `chatgpt_unauthorized`（認可切れ・401）/ `chatgpt_error`（その他の ChatGPT 経路のエラー。ネットワーク・タイムアウト・5xx・`subscription_sharing_*` のうち上限・認可切れ以外・`response.incomplete`・ストリームの中断。ワークスペースのポリシー拒否〔`3p_delegated_access_policy_denied`・`subscription_sharing_user_not_eligible`〕もここ。FR-G40）。FR-G29・G30。接続方式 `chatgpt-codex` の失敗は `codex_usage_limit`（使用量の上限）/ `codex_unauthorized`（未サインイン・認可切れ）/ `codex_engine_unavailable`（エンジンが無い・起動できない・異常終了・`codexHome` の不一致）/ `codex_error`（そのほか。道具を使ったターンの中断を含む。FR-G34・G38・G39）。どちらの経路でも `openai_error` は使わない）。リースの喪失（強制剥奪・アイドルタイムアウト）・リース承認待ち中のキルスイッチはエラーではなく `status = cancelled`（`error_code` は `null`）。ChatGPT のプラン経路の解除（FR-G29）・Codex のサインアウト（FR-G36）による中断も `cancelled`（`error_code` は `null`。理由は監査 `agent.task_end` の `reason`。公式は `chatgpt_signout`）
+- `fast_steps` / `openai_steps`: 高速パス（Jev が候補表から選んだ手）と OpenAI のコンピューター操作ループで実行したステップ数（FR-G23）。`step_count = fast_steps + openai_steps`（高速ステップも `max_steps` に数える）。高速パスを使わなかったタスクは `fast_steps = 0`。**接続方式 `chatgpt` のタスクは、Responses API の呼び出し 1 回を `openai_steps` の 1 に数える。接続方式 `chatgpt-codex` のタスクは、モデルの `Step` 1 回（app-server がツール呼び出しを返すか、ターンが終わるまで）を `openai_steps` の 1 に数える**（FR-G35 (5)。どちらも経路名は `openai` のまま。高速パスは動かないので `fast_steps = 0`・`handoff_reason = null`）。`connection`: タスクの接続方式（`chatgpt` / `chatgpt-codex` / `openai_api_key`。FR-G25。開始時に固定）
 - `handoff_reason`: 高速パスから OpenAI へ引き継いだ理由。`abstain` / `low_confidence` / `no_candidates` / `invalid_choice` / `no_progress` / `goal_maybe_done` / `fast_step_limit` / `chooser_unavailable` のいずれか。引き継ぎが無かった（高速パス無効、または高速パスの間にキャンセル・失敗で終了した）場合は `null`。引き継ぎ後はタスクが終了するまで OpenAI で続行する（v1 では高速パスに戻らない）。失敗理由ではなく、`error_code` とは別に扱う
 
 **`cancel_task`**: `task_id`\*。出力: `{ "ok": true, "status": "cancelled" }`。すでに終了していれば現在の状態をそのまま返す。実行中の OpenAI 呼び出しを取り消し、リースを解放する（FR-G10）。ループの終了は最大 0.5 秒だけ待ち、それまでに終わらなければその時点の状態（`running`）を返す（1 秒以内に返る。NFR-P08）。依頼元のクライアント自身のタスクだけ（ほかは `task_not_found`）。
@@ -335,7 +502,7 @@ SDK の localhost 向け保護には依存せず、自前の Host / Origin 検�
 }
 ```
 
-`detail` は、コードによって付く追加情報（無ければ省略）。`input_blocked` の `detail.reason` は `own_window` / `elevated_window`（`detail.window_id` も付く）/ `secure_attention_sequence`、スコープ付きのリース（FR-L09〜L14）では下の表の値。`agent_disabled`（接続方式 `chatgpt`）の `detail.reason` は `chatgpt_not_signed_in` / `chatgpt_signing_in` / `chatgpt_reauth_required` / `chatgpt_usage_limited`（§2。FR-G01）。
+`detail` は、コードによって付く追加情報（無ければ省略）。`input_blocked` の `detail.reason` は `own_window` / `elevated_window`（`detail.window_id` も付く）/ `secure_attention_sequence`、スコープ付きのリース（FR-L09〜L14）では下の表の値。`agent_disabled` の `detail.reason` は §2 の値（`openai_key_missing` / `chatgpt_not_signed_in` / `chatgpt_signing_in` / `chatgpt_reauth_required` / `chatgpt_usage_limited` / `codex_unsupported` / `codex_engine_missing` / `codex_not_signed_in` / `codex_signing_in` / `codex_reauth_required` / `codex_usage_limited`。FR-G01）。
 
 **スコープ付きのリースの `input_blocked`**（FR-L09〜L14。#156。入口はビューア〔§4.2 の `POST /viewer/target`・§5.3〕と `run_task` の `window_id`〔§3.3〕。ここは規則とエラーの形）: `detail.reason` に次の値が入る。原因のウィンドウがあれば `detail.window_id` と `detail.blocked_by`（`{ "window_id", "process", "pid", "reason" }`。**ウィンドウのタイトルは含めない**）が付く。「停止」は、入力を注入せずに `ReleaseAll`（押下中のキー・ボタンの解放）を呼び、リースを `halted` にして監査 `input.target_halted` を記録する。
 
@@ -471,7 +638,7 @@ Cookie を使わないため、ブラウザ上のビューアは `viewer_id`（U
 | `target` | 対象ウィンドウ（スコープ付きのリース。#157。FR-W13。実機未確認）の状態。`{ "state": "none" \| "active" \| "halted", "process"?, "reason"?, "reselect"?, "blocked_by"?: { "window_id", "process", "pid", "reason" }, "members": 1, "notices"?: ["capture_partial"], "excluded"?: [{…}] }`。状態が変わるたび（前回送ったものと同じなら送らない）に配信する。**スコープ付きのリースがない初期状態の `none` は送らない**（接続直後にリースを保持していれば、`ready` の次に現在の状態を送る）。`none` は、保持していたスコープ付きのリースを失った・解放したときに 1 回送り（モニター表示に戻る）、`halted` の `reason` は §3.4 の `detail.reason`（`target_closed` / `target_replaced` / `target_unsupported` / `target_minimized` / `target_not_foreground` / `unrelated_same_process` / `related_cross_process` / `related_unverifiable` / `outside_target_group` / `target_obscured` / `capture_unavailable` / `capture_member_unavailable`）。`reselect: true` は「再開」ができず選び直しのみ（`target_closed` / `target_replaced` / `target_unsupported`）。`notices` の `capture_partial` は**停止ではなく通知**（所有関係を確かめられず表示から除外したウィンドウがある。`excluded` に分類つきで並べる。そのウィンドウが前面・フォーカス先・座標の最上位になったときに停止する）。ウィンドウのタイトルは載せない |
 | `lease` | リースの変化。`{ "state": "idle" \| "pending_approval" \| "held", "holder": { "kind", "label" }, "mine": true }`。`holder` は `idle` のときだけ省く（M3: `pending_approval` では承認待ちの要求者の `holder` を付け、`mine` は要求者が自分のビューアかどうか。承認待ちでは入力が許されない）。リースの変化は、承認待ちの開始（`pending_approval`）・許可（`held`）・拒否・タイムアウト・取り下げ（`idle`）のたびに全ビューアへ送る。クライアントは CustomEvent `remo:lease-changed` を発火し、HTMX がリースパネルを再取得する |
 | `killswitch` | `{ "active": true }`。続けて 4503 で閉じる。以降の接続も 4503 で閉じられる |
-| `error` | `{ "code", "message" }`。入力の拒否と、`POST /viewer/lease/acquire` の承認待ちの失敗。`code` は §2 のコードで、`lease_required` / `lease_held_by_other`（承認待ちの間の入力は、要求者本人でもこれ）/ `lease_revoked` / `input_blocked` / `invalid_coordinates` / `invalid_argument`（`input.text` の長さなど）/ `kill_switch_active` / `desktop_unavailable` / `internal`、承認待ちの失敗の `approval_denied`（ホストが拒否）/ `approval_timeout`（60 秒の無応答）。承認待ちの失敗の `error` は、要求したビューアの接続だけに送り（他のビューアには送らない）、同時に `lease`（`idle`）が全ビューアへ届く。`internal` の `message` は詳細を含まない固定文。切断はしない。**`input_blocked`・`invalid_coordinates` には `reason`（§3.4 の `detail.reason`。`halted` の理由・`key_out_of_scope`・`clipboard_out_of_scope`・`target_halted` など。#157）を付ける** |
+| `error` | `{ "code", "message" }`。入力の拒否と、`POST /viewer/lease/acquire` の承認待ちの失敗。`code` は §2 のコードで、`lease_required` / `lease_held_by_other`（承認待ちの間の入力は、要求者本人でもこれ）/ `lease_revoked` / `input_blocked` / `invalid_coordinates` / `invalid_argument`（`input.text` の長さなど）/ `kill_switch_active` / `input_paused`（FR-M30。`resumes_at`・`retry_after_ms` も付く）/ `desktop_unavailable` / `internal`、承認待ちの失敗の `approval_denied`（ホストが拒否）/ `approval_timeout`（60 秒の無応答）。承認待ちの失敗の `error` は、要求したビューアの接続だけに送り（他のビューアには送らない）、同時に `lease`（`idle`）が全ビューアへ届く。`internal` の `message` は詳細を含まない固定文。切断はしない。**`input_blocked`・`invalid_coordinates` には `reason`（§3.4 の `detail.reason`。`halted` の理由・`key_out_of_scope`・`clipboard_out_of_scope`・`target_halted` など。#157）を付ける** |
 
 **クライアント → サーバー**
 
@@ -551,7 +718,7 @@ GUI は AI が操作できないよう、自ウィンドウをキャプチャか
 | `/settings` | 設定。FR-S | M1〜 |
 | `/update` | 更新の確認・適用。FR-H09。現在の版・チャネル（正式版 / ナイトリー）・適用方法・最後の確認の時刻（未確認なら「未確認」）・新版（版・公開日時・リリースノートの要約・署名の検証結果）と、「今すぐ確認」（`POST /update/check`）・「更新する」（署名を検証できた新版があるときだけ。確認モーダル `GET /update/apply/confirm` を経て `POST /update/apply`）。サイドバーに「更新」。リリースノートは GitHub の Release 由来の外部文字列なので HTML エスケープして表示する（`<pre>`）。確認に失敗したとき（オフライン・非公開のリポジトリ・不正な応答）は、理由の短い文を出す（URL・応答の本文は出さない）。署名鍵が未設定のときは「署名鍵が未設定」と出し、「更新する」を出さない。`dev` ビルドは確認・適用のボタンを出さない | M3（#74） |
 | `/tasks` | タスク一覧（新しい順に 50 件。クエリ `cursor`（不透明な文字列。不正は 422 `invalid_argument`）で次のページ、`back`（そこまでに通った 2 ページ目以降の先頭の `cursor`。繰り返しのクエリ。`cursor` なし・100 件超は 422）で「前へ」（`molecules.Pager` の「前へ／N ページ目／次へ」。#167）。HTMX の部分更新は `#task-list`、`hx-boost` は本文、それ以外はフルページ）。依頼元・指示の先頭 80 文字・状態・ステップ数 / 上限・開始・所要時間の表と詳細へのリンク。`/tasks/{id}`: 詳細（指示、状態、モデル、上限、`step_count`（= `fast_steps` + `openai_steps`）と内訳、`handoff_reason`（8 種の説明付き。無ければ出さない）、使用トークン、最終回答（`completed` のときは「モデルの申告であり、成否の確認は呼び出し側の責任」の注意書きを添える。FR-G13）、`error_code`（既知は説明付き）、作成・開始・終了の時刻、ステップの表（`step_no` 昇順の経路 `fast` / `openai`・アクションの要約・結果・引数（監査が伏せたもの）・`/audit/{audit_id}` へのリンク・サムネイルがあれば `/audit/{audit_id}/thumbnail`）。実行中・承認待ちは状態の行に中断ボタン）。無い `id` は 404 `not_found`。指示・最終回答・ステップの文字列は HTML エスケープし、入力した文字列の本文・要素の値は出さない（FR-G23）。FR-H10 | M4 |
-| `/agent` | エージェント設定（**接続方式の選択**、**ChatGPT のプランのカード**〔`#chatgpt-card`。状態・サインイン / 解除・使用量の上限の表示と対応・モデルの選択〕、有効化と同意、OpenAI API キー、モデル、上限、`keep_screenshots`、Judge のリスト、**高速パス**: 有効化と同意、TypeSafe API キー、モデル、最小確信度、最大ステップ、除外ラベル）。FR-H11 | M4 |
+| `/agent` | エージェント設定（**接続方式の選択**、**ChatGPT のプランのカード**〔`#chatgpt-card`。状態・サインイン / 解除・使用量の上限の表示と対応・ワークスペースのポリシー拒否のときの「Codex 経由で使う」の案内・モデルの選択〕、**Codex 経由のカード**〔`#codex-card`。エンジンの取得・状態・サインイン / サインアウト・使用量の上限の表示と対応・モデルの選択〕、有効化と同意、OpenAI API キー、モデル、上限、`keep_screenshots`、Judge のリスト、**高速パス**: 有効化と同意、TypeSafe API キー、モデル、最小確信度、最大ステップ、除外ラベル）。FR-H11 | M4 |
 | `/poll` | ホスト GUI の更新（OOB のフラグメント。§7.4） | M1 |
 | `/events` | SSE（§7.4）。ホスト GUI のレイアウトは購読しない | M1 |
 
@@ -578,7 +745,7 @@ GUI は AI が操作できないよう、自ウィンドウをキャプチャか
 | GET | `/apps/{id}/delete/confirm` | なし | 200 確認モーダル（フラグメント）。対象が無ければ 404 |
 | DELETE | `/apps/{id}` | なし | 200 一覧のフラグメント（モーダルを閉じる OOB とトーストを添える）。対象が無ければ 404。起動済みのプロセスには影響しない |
 | POST | `/apps/pick-file` | `form_id`（入力欄の `id` の元。`app-form-` で始まる値だけ受け付け、それ以外は `app-form-new` にする。HTMX が送る） | ネイティブのファイル選択ダイアログ（`.exe` のフィルター。メインウィンドウに対してモーダル）を開き、**選ばれたパスを入れた `exe_path` の入力欄**のフラグメントを 200 で返す（利用者は手入力と同じように編集できる）。キャンセルは 204（差し替えない）。ダイアログが閉じるまで応答を返さない。選択だけでは何も登録せず、保存は `POST /apps` / `PUT /apps/{id}` |
-| PUT | `/apps/mode` | `mode`\*（`allowlist` / `denylist`。定義外は 422 `invalid_argument`） | 200 「起動の方式」のパネル（`#launch-mode`）のフラグメント（拒否リストのセクションを OOB で、確認モーダルを閉じる OOB とトーストを添える）。変更があれば `settings.launch_mode.update` を監査する（値が変わらないときは監査しない）。監査の行は設定の書き込みのあとに同期で書き、書けなければ設定を元の方式へ戻して 503 `audit_unavailable`（アラートは「監査ログに書き込めないため、起動の方式は切り替えませんでした」の旨。#174。fail-closed）。戻す書き込みも失敗したときは 503 `audit_unavailable` に「監査ログに書き込めず、方式を元に戻すこともできませんでした。現在の方式を確認してください」のアラートを返し、方式のパネルと拒否リストのセクションを、保存された実際の方式で OOB に差し替える（「切り替えませんでした」とは言わない）。同じ画面からの並行する切り替えは直列に処理する（ロールバックが他の成功した切り替えを取り消さない）。`denylist` へ切り替えるフォームは確認モーダル（下）の確定ボタンだけが送り、`allowlist` へ戻すボタンは確認を挟まない。起動済みのプロセスには影響しない |
+| PUT | `/apps/mode` | `mode`\*（`allowlist` / `denylist`。定義外は 422 `invalid_argument`） | 200 「起動の方式」のパネル（`#launch-mode`）のフラグメント（拒否リストのセクションを OOB で、確認モーダルを閉じる OOB とトーストを添える）。変更があれば `settings.launch_mode.update` を監査する（値が変わらないときは監査しない）。監査の行は設定の書き込みのあとに同期で書き、書けなければ設定を元の方式へ戻して 503 `audit_unavailable`（アラートは「監査ログに書き込めないため、起動の方式は変更しませんでした」の旨。#174。fail-closed。§7.3 の冒頭）。戻す書き込みも失敗したときは 503 `audit_unavailable` に「監査ログに書き込めず、起動の方式を元に戻すこともできませんでした。現在の状態を確認してください」のアラートを返し、方式のパネルと拒否リストのセクションを、保存された実際の方式で OOB に差し替える（「変更しませんでした」とは言わない）。同じ画面からの並行する切り替えは直列に処理する（ロールバックが他の成功した切り替えを取り消さない）。`denylist` へ切り替えるフォームは確認モーダル（下）の確定ボタンだけが送り、`allowlist` へ戻すボタンは確認を挟まない。起動済みのプロセスには影響しない |
 | GET | `/apps/mode/confirm` | クエリ `mode=denylist` | 200 確認モーダル（フラグメント）。ブラックリスト方式にすると、拒否リストに載せたアプリ以外はリモートの AI が `path` を指定して何でも起動できること（`cmd.exe`・`powershell.exe` などのコマンドインタープリタも、拒否リストに載せない限り起動できること）、引数・作業ディレクトリは渡せないこと、いつでもホワイトリスト方式に戻せることを書く。確定ボタンが `PUT /apps/mode`（`mode=denylist`） |
 | GET | `/apps/denied` | なし | 200 拒否リストのセクション（フラグメント。編集のキャンセルが使う。`HX-Request` でなければフルページ） |
 | POST | `/apps/denied` | `value`\*（「パスまたは実行ファイル名」の 1 項目。`\` `/` `:` を含めばパス、含まなければ実行ファイル名として扱う） | 200 拒否リストのセクション（追加した行を含む。トーストを添える）。検証エラー（空・形の不正・重複）は 422（セクションを入力値とメッセージで再描画）。登録が 200 件に達していれば 409 `conflict`。`settings.launch_denylist.create` を監査する |
@@ -588,13 +755,15 @@ GUI は AI が操作できないよう、自ウィンドウをキャプチャか
 | DELETE | `/apps/denied/{id}` | なし | 200 拒否リストのセクション（モーダルを閉じる OOB とトーストを添える）。対象が無ければ 404。`settings.launch_denylist.delete` を監査する |
 
 - 一覧・編集の HTML は、ホスト所有者だけが見るため実行ファイルのパス・引数・作業ディレクトリを表示する（リモートには出さない）
-- 追加・変更・削除はすべて `actor_type = host`、`kind = settings` で監査する（`settings.launchable_app.create` / `.update` / `.delete`。FR-AU06）。選択ダイアログの操作は監査しない（登録されたときに記録する）。起動の方式の切り替えと拒否リストも同じ扱い（#88）: `settings.launch_mode.update`（`detail` は `{ "from", "to" }`。**方式が実際に変わったときだけ**記録する。他と違い**同期で書き、書けなければ切り替えを戻して失敗を返す**〔fail-closed。#174〕）、`settings.launch_denylist.create` / `.update` / `.delete`（`detail` は `{ "id", "kind", "value" }`。`.update` は変更前の `before_kind` / `before_value` も付く）
+- 追加・変更・削除はすべて `actor_type = host`、`kind = settings` で監査する（`settings.launchable_app.create` / `.update` / `.delete`。FR-AU06）。監査の行は変更のあとに同期で書き、書けなければ変更を元に戻して 503 `audit_unavailable`（#182。§7.3 の冒頭）。選択ダイアログの操作は監査しない（登録されたときに記録する）。起動の方式の切り替えと拒否リストも同じ扱い（#88）: `settings.launch_mode.update`（`detail` は `{ "from", "to" }`。**方式が実際に変わったときだけ**記録する。**同期で書き、書けなければ切り替えを戻して失敗を返す**〔fail-closed。#174〕）、`settings.launch_denylist.create` / `.update` / `.delete`（`detail` は `{ "id", "kind", "value" }`。`.update` は変更前の `before_kind` / `before_value` も付く）
 - 許可リストはホスト所有者だけが変えるため、`GET /poll` の対象に追加しない（一覧の更新は操作の応答のフラグメントで行う）
 - キルスイッチ中も登録・編集・削除はできる（止めるのはリモートからの起動。FR-H06）
 - 注意書き: 追加・編集のフォームに、`cmd.exe`・`powershell.exe` などコマンドインタープリタやスクリプトホストを登録すると任意コードの実行を許すことになる旨の注意を常時表示する（FR-H12、NFR-S20）。拒否リストのセクションには、拒否リストはブラックリスト方式のときだけ効くこと、ブラックリスト方式では拒否リストに載せたもの以外の（`cmd.exe`・`powershell.exe` などのインタープリタを含む）プログラムを AI が起動できること、実行ファイルを**名前を変えてコピーしたもの**は実行ファイル名の項目では検出できないことを常時表示する
 - 起動の方式（設定 `launch.mode`。値は JSON の文字列 `"allowlist"`（既定。行が無いとき・読めない値・定義外の値も同じ）/ `"denylist"`）は、この GUI ルーターの `PUT /apps/mode` だけが書く。MCP・Web UI・`PUT /settings` では変えられない。拒否リストの登録は 200 件まで（超えると 409 `conflict`）。同じ種別で、大文字小文字・区切り文字（`/` と `\`）の違いを無視した値が同じものは重複として 422。`path` の項目は、登録時にファイルが固定ディスク上に実在すれば実体のパスで、そうでなければ入力の綴り（区切りを `\` にそろえ、連続した区切りを 1 つにする）で保存する。実行ファイル名の項目は、フォルダーを含まず `.exe` で終わる 255 文字までの名前
 
 ### 7.3 リース・キルスイッチ・承認・タスク・設定・監査・更新
+
+**設定の変更は監査に書けなければ成立しない（fail-closed。#174・#182）**: ホスト所有者の設定変更の GUI ルート（`PUT /settings`、`PUT /agent`、`PUT` / `DELETE /agent/api-key`、`PUT /agent/fastpath`、`PUT` / `DELETE /agent/fastpath/api-key`、`/apps` と `/apps/denied` の登録・変更・削除、`PUT /apps/mode`）は、変更を書いたあとに監査の行を同期で書き、書けなければ変更を元に戻して 503 `audit_unavailable` を返す（アラートは「監査ログに書き込めないため、〈対象〉は変更しませんでした。時間をおいてやり直してください。」の旨。対象は設定・起動の方式・起動許可リスト・拒否リスト・エージェントの設定・高速パスの設定・API キーの登録状態）。成功（200）を返すのは、変更と監査の行がそろったときだけ。戻す書き込みも失敗したときも 503 `audit_unavailable` で、アラートは「監査ログに書き込めず、〈対象〉を元に戻すこともできませんでした。現在の状態を確認してください。」の旨（変更が残っている可能性がある。警告文だけで、画面の再描画はしない。`PUT /apps/mode` だけは実際の方式のパネルも差し替える）。同じ対象への並行する変更は直列に処理する（ロールバックが他の成功した変更を取り消さない）。`PUT /settings` の `server.port` などの `OnChange`（再 Listen・ホットキーの再登録）は、監査に書けたあとにだけ実行する。対象にしないもの: キルスイッチの発動・解除、システム側のエージェント・高速パスの無効化（401）、クライアントの管理（§7.2。`client.*`）は従来どおり（データ設計 §監査の「設定変更の監査は fail-closed」）。
 
 | メソッド | パス | リクエスト | 応答 |
 |---------|------|-----------|------|
@@ -610,16 +779,16 @@ GUI は AI が操作できないよう、自ウィンドウをキャプチャか
 | POST | `/approvals/{id}/deny` | なし | 同上（拒否。`Approval.Resolve(id, false)`。取得は `approval_denied`） |
 | GET | `/tasks/{id}/cancel/confirm` | なし | 200 中断の確認モーダル（フラグメント。確定のボタンが `POST /tasks/{id}/cancel` を送り、`#task-status-{id}` を `outerHTML` で差し替える）。無いタスクは 404 `not_found`、終了済みは 409 `conflict`（モーダルなし） |
 | POST | `/tasks/{id}/cancel` | なし | 200 タスクの状態の 1 行（`[data-task-status]`。状態バッジ・ステップ数 / 上限・経過時間。中断できる状態なら中断ボタン）と、完了のトースト（OOB）。ダッシュボードの実行中タスクと詳細の先頭が同じ部品で、中断のボタンは確認モーダル（`GET /tasks/{id}/cancel/confirm`）を開き、確定のボタンが `#task-status-{id}` を `outerHTML` で差し替える（応答は `#modal-root` も OOB で空にする）。操作主体は `host` で、監査は `TaskAdmin.CancelByHost` が記録する。**終了済みなら現在の状態をそのまま返し**（冪等。トーストは「すでに終了しています」）、中断した（`cancelled`）ときは「タスクを中断しました。」、まだ終わっていないときは「タスクの中断を要求しました。」。無い `id` は 404 `not_found`（エラーのインラインアラート。確認モーダルを開いたままにしないよう、応答は `#modal-root` を空にする OOB も添える）。M4 |
-| PUT | `/settings` | `server.port`（1024〜65535）、`killswitch.hotkey`、`screenshot.max_dimension`（256〜4096）、`lease.idle_timeout_sec`（30〜3600）、`viewer.default_quality`、`viewer.default_fps`、`audit.thumbnails_enabled`、`audit.record_text`、`audit.retention_days`、`audit.thumbs_max_bytes`、`update.apply_mode`、`update.channel`（`stable` / `nightly`）、`autostart`（OS のスタートアップ登録）。ログのレベル（NFR-O01）は設定項目ではなく、環境変数 `PUPPET_REMO_LOG_LEVEL` で指定する（受け付けない） | 200 フォームのフラグメント。検証エラーは 422 のフラグメント（項目別のメッセージ）。`server.port` の変更は再 Listen する |
-| PUT | `/agent` | `enabled`、`consent`（`enabled` を on にするときは必須のチェック。文面は接続方式が `chatgpt` のときは ChatGPT のプランの使用量が使われる旨を含む。FR-G14）、`model`（接続方式 `openai_api_key` 用。FR-S11）、`max_steps`（1〜500）、`max_duration_sec`（30〜7200）、`keep_screenshots`（1〜10。FR-S19）、`deny_processes`、`approve_processes`（改行区切り） | 200 フラグメント。選んだ接続方式が使えない状態（`openai_api_key` で API キー未登録、`chatgpt` で未サインイン・認可切れなど）で `enabled` にしようとすると 409 `agent_disabled`。同意なしは 422。有効化時は `agent.consent_at` と監査記録（FR-G14） |
+| PUT | `/settings` | `server.port`（1024〜65535）、`killswitch.hotkey`、`screenshot.max_dimension`（256〜4096）、`lease.idle_timeout_sec`（30〜3600）、`viewer.default_quality`、`viewer.default_fps`、`audit.thumbnails_enabled`、`audit.record_text`、`audit.retention_days`、`audit.thumbs_max_bytes`、`file_transfer.root`（ファイル転送の置き場所。ローカルの絶対パス。UNC・ドライブの直下は不可。空なら既定の `%LOCALAPPDATA%\PuppetRemo\inbox`。FR-S24）、`file_transfer.max_file_bytes`（1〜2^53。既定 104857600）、`file_transfer.max_total_bytes`（1〜2^53。既定 1073741824）、`command.enabled`（チェックボックス。外れていると off。既定 off。コマンド実行を認める。FR-S25。#265）、`command.allowlist_path`（許可リストのファイル。ローカルの絶対パス。UNC・ドライブの直下は不可。空なら既定の `%LOCALAPPDATA%\puppet-remo\commands.json`）、`update.apply_mode`、`update.channel`（`stable` / `nightly`）、`hostinput.pause_enabled`（チェックボックス。外れていると off。FR-M30）、`hostinput.pause_idle_sec`（1〜600）、`autostart`（OS のスタートアップ登録）。ログのレベル（NFR-O01）は設定項目ではなく、環境変数 `PUPPET_REMO_LOG_LEVEL` で指定する（受け付けない） | 200 フォームのフラグメント。検証エラーは 422 のフラグメント（項目別のメッセージ）。`server.port` の変更は再 Listen する |
+| PUT | `/agent` | `enabled`、`consent`（`enabled` を on にするときは必須のチェック。文面は接続方式が `chatgpt`・`chatgpt-codex` のときは ChatGPT のプランの使用量が使われる旨を含む。FR-G14）、`model`（接続方式 `openai_api_key` 用。FR-S11）、`max_steps`（1〜500）、`max_duration_sec`（30〜7200）、`keep_screenshots`（1〜10。FR-S19。`chatgpt-codex` では効かない）、`deny_processes`、`approve_processes`（改行区切り） | 200 フラグメント。選んだ接続方式が使えない状態（`openai_api_key` で API キー未登録、`chatgpt` で未サインイン・認可切れなど、`chatgpt-codex` でエンジン未取得・未サインイン・認可切れなど）で `enabled` にしようとすると 409 `agent_disabled`。同意なしは 422。有効化時は `agent.consent_at` と監査記録（FR-G14） |
 | PUT | `/agent/api-key` | `api_key`（伏せ字の入力） | 200 「登録済み」のフラグメント。**値は応答・ログ・監査に出さない**。資格情報マネージャーに保存し、保存に失敗したら 500 `internal` |
 | DELETE | `/agent/api-key` | なし | 200（資格情報を削除し、エージェントを無効にする。実行中のタスクは中断） |
 | PUT | `/agent/fastpath` | `enabled`、`consent`（`enabled` を on にするときは必須のチェック。エージェントの `consent` とは別）、`model`（既定 `jev-1.13`。FR-S15）、`min_confidence`（0〜1、既定 0.7。FR-S16）、`max_steps`（1〜500、既定 15。FR-S17）、`excluded_labels`（改行区切り。FR-S18） | 200 フラグメント。TypeSafe API キー未登録で `enabled` にしようとすると 409 `conflict`、同意なしは 422（項目別メッセージ）。on にしたとき `agent.fastpath.consent_at`（UTC ミリ秒）を記録し、off にしたとき削除する。どちらも高速パス用の別の監査イベントを残す（FR-G22）。エージェント自体の有効・無効とは独立 |
 | PUT | `/agent/fastpath/api-key` | `api_key`（伏せ字の入力） | 200 「登録済み」のフラグメント。**値は応答・ログ・監査に出さず、登録後は表示しない**。資格情報マネージャーのターゲット `puppet-remo/typesafe:puppet-remo` に保存し、保存に失敗したら 500 `internal`。登録だけでは高速パスは有効にならない（`enabled` と同意が別に要る） |
 | DELETE | `/agent/fastpath/api-key` | なし | 200（資格情報を削除し、`agent.fastpath.enabled` を off、`consent_at` を削除する。実行中のタスクは失敗させず、以後の高速ステップを行わず OpenAI で続行する） |
-| PUT | `/agent/connection` | `connection`（`chatgpt` / `openai_api_key`。定義外は 422 `invalid_argument`）、`confirmed`（`openai_api_key` にするときだけ必須。**確認モーダル（`GET /agent/connection/api-key/confirm`）の確定ボタンだけが付ける隠し値 `1`**。付いていなければ 422 `invalid_argument` で、設定は変わらない。通常の設定フォームは送らない）、`reason`（確認モーダルが付ける `usage_limit` / `manual`。監査用。既定 `manual`） | 200 `#agent-sections`（モーダルを閉じる・トーストを OOB で添える）。`openai_api_key` にするときに OpenAI API キーが未登録なら 409 `conflict`。**保存するのは `agent.connection` だけ**（エージェントの有効・同意・ChatGPT のトークンは変えない）。実行中のタスクは自身の接続方式のまま続く（FR-G25）。`chatgpt` へ戻すのは確認なし。監査 `agent.connection`（`detail`: `from`・`to`・`reason`。`actor_type = host`。FR-G30・FR-AU01）。FR-S20・NFR-S22 |
+| PUT | `/agent/connection` | `connection`（`chatgpt` / `chatgpt-codex` / `openai_api_key`。定義外は 422 `invalid_argument`）、`confirmed`（`openai_api_key` にするときだけ必須。**確認モーダル（`GET /agent/connection/api-key/confirm`）の確定ボタンだけが付ける隠し値 `1`**。付いていなければ 422 `invalid_argument` で、設定は変わらない。通常の設定フォームは送らない）、`reason`（確認モーダルが付ける `usage_limit` / `manual`。監査用。既定 `manual`） | 200 `#agent-sections`（モーダルを閉じる・トーストを OOB で添える）。`openai_api_key` にするときに OpenAI API キーが未登録なら 409 `conflict`。**保存するのは `agent.connection` だけ**（エージェントの有効・同意・ChatGPT のトークン・Codex のエンジンとサインインは変えない）。実行中のタスクは自身の接続方式のまま続く（FR-G25）。**`chatgpt` ↔ `chatgpt-codex` の切り替えは確認なし**（`confirmed` は要らない。どちらも ChatGPT のプランの使用量で API 課金ではない。公式のカードの「Codex 経由で使う」〔FR-G40〕もこのルートに `connection=chatgpt-codex` を送る）。`chatgpt` へ戻すのも確認なし。監査 `agent.connection`（`detail`: `from`・`to`・`reason`。`actor_type = host`。FR-G30・FR-AU01）。FR-S20・NFR-S22 |
 | GET | `/agent/connection/api-key/confirm` | クエリ `reason`（`usage_limit` / `manual`。既定 `manual`） | 200 確認モーダル（フラグメント。サーバーが描画）。以後のタスクが OpenAI API の従量課金になること・ChatGPT のプランの使用量は使われないこと・ツール（`computer`）と API の安全チェックが変わること・止まったタスクは再開されない（もう一度 `run_task` が要る）ことを書く。確定のボタンが `PUT /agent/connection`（`connection=openai_api_key`、`confirmed=1`、`reason`）を送る。OpenAI API キーが未登録、または接続方式がすでに `openai_api_key` なら 409 `conflict`（モーダルなし）。FR-G30 (4) |
-| POST | `/agent/chatgpt/signin` | なし（本文・クエリを読まない） | 200 ChatGPT のカード（`#chatgpt-card`。状態 `signing_in`。「中止」つき）。システムの既定ブラウザで、**アプリが組み立てた認可の URL 1 つだけ**（`https://auth.openai.com/api/accounts/authorize…`。FR-G28 (3)。リクエストで変えられない）を開き、コールバックの受信口（§7.6）を開く。サインインの完了は `/poll` の `rev_chatgpt`（§7.4）で画面に反映する。状態が `signed_out`・`reauth_required` 以外（進行中を含む）なら 409 `conflict`。ブラウザを開けなかったときは `signed_out` のカードとエラーのインラインアラート（URL・パラメーターは出さない）。監査 `agent.chatgpt.signin_start`（FR-AU01） |
+| POST | `/agent/chatgpt/signin` | なし（本文・クエリを読まない） | 200 ChatGPT のカード（`#chatgpt-card`。状態 `signing_in`。「中止」つき）。システムの既定ブラウザで、**アプリが組み立てた認可の URL 1 つだけ**（`https://auth.openai.com/api/accounts/authorize…`。FR-G28 (3)。リクエストで変えられない）を開き、コールバックの受信口（§7.6。ポートは `1455` → `1457` → 空きポート）を開く。サインインの完了は `/poll` の `rev_chatgpt`（§7.4）で画面に反映する。コールバックの `error` がワークスペースのポリシーによる拒否のときは `signed_out` のカードに Problem `policy_denied` と「Codex 経由で使う」の案内（FR-G40。接続方式は自動では変えない）。状態が `signed_out`・`reauth_required` 以外（進行中を含む）なら 409 `conflict`。ブラウザを開けなかったときは `signed_out` のカードとエラーのインラインアラート（URL・パラメーターは出さない）。監査 `agent.chatgpt.signin_start`（FR-AU01） |
 | POST | `/agent/chatgpt/signin/cancel` | なし | 200 カード（`signed_out`）。受信口を閉じる。進行中でなければ何もせず 200（冪等）。監査 `agent.chatgpt.signin`（`result = denied`、`detail.reason = cancelled`） |
 | GET | `/agent/chatgpt/signout/confirm` | なし | 200 確認モーダル（解除すると、実行中の ChatGPT 経路のタスクが中断されること・ChatGPT 側の失効を試みること・再サインインまで `run_task` が `agent_disabled` になることを書く。チェックボックス「別のアカウントでサインインする」〔`forget_account`〕）。状態が `signed_out` なら 409 `conflict`。FR-G29 (6) |
 | DELETE | `/agent/chatgpt` | `forget_account`（チェックボックス。送られたら on） | 200 カード（`signed_out`）。モーダルを閉じる・トーストを OOB で添える（ChatGPT 側の失効を確認できたか。確認できないときは FR-G29 の文言）。**FR-G29 (6) の手順**（実行中タスクの中断 → 失効 → ローカルのトークン削除。`forget_account` なら `client_id`・`sub`・メールも削除）。`agent.enabled`・`agent.consent_at`・`agent.connection` は変えない。状態が `signed_out` なら 409 `conflict`。失効の失敗は 200 のまま（ローカルの削除は完了する）。監査 `agent.chatgpt.signout`（`detail`: `revoked`〔失効を確認できたか〕・`forget_account`・`cancelled_task`〔中断したタスクの ID〕） |
@@ -628,6 +797,15 @@ GUI は AI が操作できないよう、自ウィンドウをキャプチャか
 | GET | `/agent/chatgpt/models` | なし | 200 モデルの選択肢のフラグメント（同じ Bearer で `GET https://api.openai.com/v1/models` を呼び、`visibility` が `list` のものの `slug`・`display_name`。サーバーの並び順のまま。FR-G26）。更新が必要なら先に更新する（FR-G29）。状態が `connected` でなければ 409 `conflict`。取得に失敗したら現在の値だけの選択肢とエラーのインラインアラート（本文・トークンは出さない） |
 | PUT | `/agent/chatgpt` | `model`（`GET /agent/chatgpt/models` の `slug`） | 200 カード。一覧に無い値は 422 `invalid_argument`（FR-G26）。`agent.chatgpt.model` を保存する（FR-S21） |
 | POST | `/agent/chatgpt/welcome/dismiss` | なし | 200（初回のサインイン後の確認モーダルを閉じる OOB。`agent.chatgpt.welcome_shown` を保存し、以後は出さない。FR-G28 (7)） |
+| POST | `/agent/codex/install` | なし（本文・クエリを読まない） | 200 Codex のカード（`#codex-card`。エンジン `installing`・進捗・「中止」つき）。固定版（`rust-v0.164.0`）のエンジンの取得を非同期で始める（取得元・検証・置き場所は FR-G32。リクエストで変えられない）。完了・失敗は `/poll` の `rev_codex`（§7.4）で画面に反映する。エンジンの状態が `unsupported`（この OS・CPU に公式のエンジンが無い）・`installing` なら 409 `conflict`。監査 `agent.codex.install`（FR-AU01） |
+| POST | `/agent/codex/install/cancel` | なし | 200 カード（エンジン `missing` / 取得前の状態）。取得を中止する。進行中でなければ何もせず 200（冪等） |
+| POST | `/agent/codex/signin` | なし（本文・クエリを読まない） | 200 Codex のカード（状態 `signing_in`。「中止」つき）。app-server の `account/login/start`（`type: chatgpt`）が返した認可の URL を、システムの既定ブラウザで開く（`https` の URL だけ。URL はログ・監査・応答に出さない。FR-G36）。完了は `account/login/completed` で受け、`/poll` の `rev_codex` で画面に反映する。エンジンが `installed` でない、または状態が `signed_out`・`reauth_required` 以外なら 409 `conflict`。ブラウザを開けなかったとき・app-server を起動できなかったときは `signed_out` のカードとエラーのインラインアラート（URL・パスは出さない）。監査 `agent.codex.signin_start`（FR-AU01） |
+| POST | `/agent/codex/signin/cancel` | なし | 200 カード（`signed_out`）。`account/login/cancel` を頼む。進行中でなければ何もせず 200（冪等）。監査 `agent.codex.signin`（`result = denied`、`detail.reason = cancelled`） |
+| GET | `/agent/codex/signout/confirm` | なし | 200 確認モーダル（サインアウトすると、実行中の Codex 経路のタスクが中断されること・再サインインまで `run_task` が `agent_disabled` になることを書く。チェックボックス「取得した Codex のエンジンと専用データも削除する」〔`remove_engine`〕）。状態が `signed_out` でエンジンも無いなら 409 `conflict`。FR-G36 (2) |
+| DELETE | `/agent/codex` | `remove_engine`（チェックボックス。送られたら on） | 200 カード。モーダルを閉じる・トーストを OOB で添える。**FR-G36 (2) の手順**（実行中タスクの中断 → `account/logout` → `remove_engine` なら app-server を止めてエンジンと専用の `codex-home`・`codex-work` を削除）。`account/logout` が失敗したときは何も削除せずエラーのインラインアラート。状態が `signed_out` でも `remove_engine` だけの削除はできる（`signed_out` で `remove_engine` なしなら 409 `conflict`）。`agent.enabled`・`agent.consent_at`・`agent.connection` は変えない。監査 `agent.codex.signout`（`detail`: `remove_engine`・`cancelled_task`〔中断したタスクの ID〕） |
+| POST | `/agent/codex/resume` | なし | 200 カード（`connected`）。`usage_limited` を解除する（使えるかは次のタスクの最初の呼び出しで分かる。FR-G39）。`usage_limited` でなければ 409 `conflict`。監査 `agent.codex.resume` |
+| GET | `/agent/codex/models` | なし | 200 モデルの選択肢のフラグメント（app-server の `model/list` の `slug`・`display_name`。サーバーの並び順のまま。FR-G36 (4)）。状態が `connected` でなければ 409 `conflict`。取得に失敗したら現在の値だけの選択肢とエラーのインラインアラート（本文・トークンは出さない） |
+| PUT | `/agent/codex` | `model`（`GET /agent/codex/models` の `slug`） | 200 カード。一覧に無い値は 422 `invalid_argument`。`agent.codex.model` を保存する（FR-S23） |
 | GET | `/audit` | クエリ: `from`, `to`（RFC 3339）、`client_id`, `kind`, `result`, `q`（イベント名の部分一致）、`cursor`, `limit`（既定 50、最大 200） | 200 一覧フラグメント（`ts` 降順。`cursor` は最後の `id`）。**M3（#72）の実装**: `HX-Request`（履歴の復元を除く）は `#audit-list` のフラグメント、`HX-Boosted` とそれ以外（履歴の復元を含む）はフルページ。範囲外・結果なしは空の表示（200）。不正な値（RFC 3339 でない `from` / `to`・未知の `kind`（`auth` / `client` / `token` / `lease` / `tool` / `input` / `agent` / `killswitch` / `settings` / `update`）・未知の `result`（`ok` / `denied` / `error`）・数値でない・負の `limit` / `cursor`）は 422（同じフラグメントを項目別のメッセージ（`data-field-error`）付きで描き直し、読み出しはしない）。`limit` は 200 を超えると 200。`from` / `to` は RFC 3339 のテキスト入力で、URL にもそのまま出る（ブラウザの日時入力欄への変換・ホストのタイムゾーンの補完はしない）。ページ送りの URL は今の絞り込みと、移る先の `cursor`・`back` を持つ。`back` は `cursor` なしでは受け付けない（422 `invalid_argument`。100 件まで） |
 | GET | `/audit/{id}` | なし | 200 詳細のページ（`HX-Request` は `#main` の中身）。対象が無い・`id` が正の整数でないときは 404（`data-error-code="not_found"`）。引数は `AuditReader` が秘密を伏せた値だけを、キーの昇順で出す（HTML エスケープ。M3・#72） |
 | GET | `/audit/{id}/thumbnail` | なし | 200 `image/jpeg`（`audit_thumbnails.rel_path` を `thumbs/` 配下に限定して配信。パスの走査を拒否）。無ければ 404。**M3（#72）の実装**: `Cache-Control: no-store`・`X-Content-Type-Options: nosniff`。パスはユーザー入力ではなく DB の `rel_path` で、`ThumbStore` が `thumbs/` の外を指すパスを拒否したとき（`ErrInvalidArgument`）も画像は返さず 404（運用ログに警告）。サムネイルの無い行・ファイルの無い行・`id` が正の整数でない場合も 404。読み出しの失敗は 500 |
@@ -643,7 +821,7 @@ GUI は AI が操作できないよう、自ウィンドウをキャプチャか
 
 | 項目 | 内容 |
 |------|------|
-| リクエスト | クエリ `rev_killswitch`（ダッシュボードを表示中の画面が送る。キルスイッチのパネルが持つ版）、`rev_requests`（接続要求の一覧を表示中の画面が送る。一覧が持つ版）、`rev_chatgpt`（エージェント設定を表示中の画面が送る。ChatGPT のカードが持つ版）。いずれも省略できる。`HX-Request` は不要 |
+| リクエスト | クエリ `rev_killswitch`（ダッシュボードを表示中の画面が送る。キルスイッチのパネルが持つ版）、`rev_requests`（接続要求の一覧を表示中の画面が送る。一覧が持つ版）、`rev_chatgpt`（エージェント設定を表示中の画面が送る。ChatGPT のカードが持つ版）、`rev_codex`（エージェント設定を表示中の画面が送る。Codex のカードが持つ版）。いずれも省略できる。`HX-Request` は不要 |
 | 応答 | 200 HTML。`hx-swap-oob` のフラグメントだけを並べた 1 つの応答（フルページではない）。`Cache-Control: no-store`。CSP ヘッダーは §1 のとおり |
 
 | OOB の差し込み先 | 内容 | 返す条件 |
@@ -653,7 +831,8 @@ GUI は AI が操作できないよう、自ウィンドウをキャプチャか
 | `#server-status`・`#sessions`・`#lease`（innerHTML） | サーバー状態・接続中セッション・リース保持者（M2 から強制剥奪ボタンを含む） | `rev_killswitch` があるとき（ダッシュボード） |
 | `#killswitch-panel`（outerHTML） | キルスイッチのパネル（状態駆動: 発動中は解除だけ） | `rev_killswitch` があり、現在の版と違うとき |
 | `#request-list`（outerHTML） | 接続要求の一覧 | `rev_requests` があり、現在の版と違うとき |
-| `#chatgpt-card`（outerHTML） | ChatGPT のプランのカード（サインインの完了・失敗・タイムアウト、認可切れ、使用量の上限、再開、解除などの状態の変化） | `rev_chatgpt` があり、現在の版と違うとき。版は、状態・アカウントの表示・選んだモデル・OpenAI API キーの登録の有無・初回の確認を出すかの表示モデルのハッシュで、秘密を含まない |
+| `#chatgpt-card`（outerHTML） | ChatGPT のプランのカード（サインインの完了・失敗・タイムアウト、認可切れ、使用量の上限、再開、解除、ポリシー拒否〔`policy_denied`〕などの状態の変化。要素の `data-chatgpt-state` が状態を持つ） | `rev_chatgpt` があり、現在の版と違うとき。版は、状態・アカウントの表示・選んだモデル・OpenAI API キーの登録の有無・初回の確認を出すか・Problem の表示モデルのハッシュで、秘密を含まない |
+| `#codex-card`（outerHTML） | Codex 経由のカード（エンジンの取得の進捗・完了・失敗、サインインの完了・失敗、認可切れ、使用量の上限、再開、サインアウト、エンジンの削除などの変化。要素の `data-codex-state`〔接続の状態〕・`data-codex-engine`〔エンジンの状態〕が持つ） | `rev_codex` があり、現在の版と違うとき。版は、エンジンの状態・進捗・接続の状態・アカウントの表示・プランの種類・選んだモデル・OpenAI API キーの登録の有無・Problem の表示モデルのハッシュで、秘密を含まない |
 | `#toast-root`（beforeend） | 前回の呼び出し以降に溜まった完了の通知（`toast` の `info`。取り出した分は次の応答に出ない） | あるとき |
 | `#alert-root`（innerHTML） | 前回の呼び出し以降に溜まったエラー（`toast` の `error`）のインラインアラート | あるとき |
 
@@ -701,7 +880,7 @@ M1 の実装が本書の他の節と異なる点（段階の前倒しではな�
 | 承認ダイアログの種類・エージェントのオーバーレイ（§7.1・M4。FR-H05・H07） | 承認の種類は `lease` / `safety_check` / `judge_action`。オーバーレイは `agent` のとき「エージェント実行中」と指示の要約を併記する | `handler/gui/approvals.go` の `approvalTexts`（種類ごとの見出し・要求の内容・結果の説明）と `Detail` の表示（`organisms.ApprovalDialog`）。`app` の `approvalDialogs` は 3 つの種類すべてでダイアログを開き、`Windows.OpenApproval(id, kind)` の `kind` で背の高さを選ぶ（`lease` 340、`safety_check`・`judge_action` 560）。オーバーレイは `app` の `overlayController` が `agent` の保持者のとき `taskReader.Detail(Actor.SessionID = task_id)` で指示を読み、2 行目に「エージェント実行中: <指示の要約（空白をたたみ 40 文字）>」を付けた `label` を `ShowOverlay` へ渡す（読めなければ「エージェント実行中」だけ）。TaskAdmin の結線は後続のスライスが行う（それまで `nil` で、要約なし） |
 | 更新（§7.1・§7.3・M3。#74） | 「更新」の画面・確認・適用 | `GET /update`・`/update/apply/confirm`、`POST /update/check`・`/update/apply`（`handler/gui/update.go`・`pages.Update`・`organisms.UpdatePanel`）。確認・適用は `service.Updater` が行い、ハンドラは描画と受け付けだけ。取得元は `https://api.github.com/repos/ousiassllc/puppet-remo/releases`（`stable` は `/releases/latest`、`nightly` は直近 30 件）を**認証なし**で呼ぶ（リポジトリは公開が前提。非公開の間は 404 / 401 / 403 で確認が失敗し、運用ログに残るだけでアプリは止まらない）。ダウンロードの URL は応答の値を使わず、タグとファイル名から組み立てる。署名（`<インストーラ>.minisig`。minisign・Ed25519）を埋め込みの公開鍵で検証し、署名の trusted comment が `version=<版> file=<ファイル名>` に一致しなければ拒否する。検証に成功した版だけを画面・トースト（`Bus` の `toast`。同じ版は 1 度）で知らせる。適用できないとき（リース保持中・承認待ち・MCP セッションの接続中・タスク実行中）は 409 `conflict` で、理由を日本語でインラインアラート（`#alert-root`）に出し、確認モーダルを閉じる。`auto_idle` は、署名検証済みの新版があるとき 30 秒ごとに空き（上記の 4 条件が無い）を確認して自動で適用する（`actor_type = system`）。監査は `kind = update`（`update.detected` / `verify_failed` / `downgrade_rejected` / `apply_started` / `apply_failed`。同じ版・理由の繰り返しは記録しない。URL・署名・パスは記録しない） |
 | エージェント設定（§7.1・§7.3・M4。#19） | `/agent` と `PUT /agent`・`/agent/api-key`・`/agent/fastpath`・`/agent/fastpath/api-key`、`DELETE` の 2 つ | `GET /agent`（`handler/gui/agent.go`・`pages.AgentSettings` / `AgentSettingsBoosted`）。画面は `#agent-sections`（OpenAI のカードと高速パスのカード）で、キーごとのパネル（`#agent-key`・`#fastpath-key`。登録の有無は `service.AgentSettingsView` の真偽値だけ）とフォーム（`#agent-form`・`#fastpath-form`）に分かれ、それぞれが自身を `outerHTML` で差し替える。`gui.Deps.AgentSettings`（`service.AgentSettings` と同じメソッド集合）が必須の依存。**`PUT /agent`・`PUT /agent/fastpath`**: 検証エラーは 422 のフォーム（入力値のまま・項目別のメッセージ。数値に読めない項目と範囲の不備を同時に示す）。成功は 200 のフォームとトースト（OOB）。**API キー未登録での有効化**は、`PUT /agent` が 409 `agent_disabled`（エラーコード表の `agent_disabled` も 409 で、同じ）、`PUT /agent/fastpath` が 409 `conflict`。インラインアラートのフラグメントで、設定は変わらない。リスト（`deny_processes` など）は GUI が改行で分割し、各行の前後の空白を除いて空行を捨てて渡す。**`PUT /agent/api-key`・`PUT /agent/fastpath/api-key`**: キーは**本文の `api_key` だけ**で受ける（URL・クエリは読まない）。前後の空白・改行は除き、空・4,096 バイト超・空白や制御文字・非 ASCII を含むものは 422（項目のメッセージ。実体を呼ばない）。入力欄は `type="password"`・`autocomplete="off"` で、`value` を描画しない（失敗の再描画でも空）。応答・通知・エラー・運用ログのどこにも値を出さない（保存の失敗は 500 `internal` の汎用のインラインアラートで、運用ログに残すエラー文からもキーを伏せる）。キーに関わる応答（登録・削除の確認・削除）は `Cache-Control: no-store`（GUI ルーターは動的な応答すべてに付ける）。成功は 200 の「登録済み」のパネルとトースト。画面に「資格情報マネージャーにだけ保存し、登録後は表示しない」と明記する。**`DELETE /agent/api-key`・`DELETE /agent/fastpath/api-key`**: 先に確認モーダル（`GET /agent/api-key/delete/confirm`・`GET /agent/fastpath/api-key/delete/confirm`。サーバーが描画。キー未登録なら 409 `conflict`）を経る。確定は 200 で、有効・同意の状態も変わるため `#agent-sections` 全体を返し、モーダルを閉じる・トーストを OOB で添える。 |
-| ChatGPT のプラン経路の GUI（§7.1・§7.3・§7.4・§7.6・M4。#49。**仕様のみ。実装は未着手**） | `/agent` の `#chatgpt-card`、`/agent/chatgpt/*`、`/agent/connection*`、OAuth のコールバック受信口 | 実装の方針（名前は実装が決める）: ChatGPT の認証と接続の状態（`signed_out` / `signing_in` / `connected` / `reauth_required` / `usage_limited`。FR-G28〜G30）は `service` が持つ 1 つの部品（認可・コードの交換・ID トークンの検証・更新〔排他〕・失効・使用量の上限の一時停止）で、`gui.Deps` の利用者側のインターフェースとして `handler/gui/agent.go` に渡す。ハンドラは描画と受け付けだけで、トークンの値・認可コード・`id_token_hint` を画面・応答・ログに出さない（NFR-S13）。ブラウザの起動（`BrowserOpener`）と `SecretStore` はインターフェースの背後に置き、テストは偽の実装とモックの OpenAI（`httptest`）だけを使う（NFR-O06。実際の OpenAI・ChatGPT を呼ばない）。サインインの完了は、受信口（§7.6）の結果を `Bus` へ流し、画面は `/poll` の `rev_chatgpt` で更新する（SSE は使わない。§7.4）。サインイン・解除・接続方式の変更・使用量の管理の各ルートは GUI ルーターだけで、リモートルーターに作らない（NFR-S21）。リモートルーターの `get_task`・`run_task`・`agent_disabled` には §2・§3.3 のコード・項目だけを足す |
+| ChatGPT のプラン経路の GUI（§7.1・§7.3・§7.4・§7.6・M4。#49・#247。**実装済み**） | `/agent` の `#chatgpt-card`・`#codex-card`、`/agent/chatgpt/*`、`/agent/codex/*`、`/agent/connection*`、OAuth のコールバック受信口 | 実装の名前: ChatGPT の認証と接続の状態（`signed_out` / `signing_in` / `connected` / `reauth_required` / `usage_limited`。FR-G28〜G30）は `service.ChatGPTAuthService`（`service.ChatGPTAuth` を満たす。認可・コードの交換・ID トークンの検証・更新〔排他〕・失効・使用量の上限の一時停止）、Codex のエンジン・サインイン・接続の状態は `service.CodexAuthService`（`service.CodexAuth` を満たす。`internal/codex` のエンジン・app-server を使う）が持ち、どちらも `service.PlanGate` を満たす。`gui.Deps` の利用者側のインターフェースとして `handler/gui/agent.go` に渡す。接続方式の切り替えとプランのモデルの保存は `service.AgentConnectionSettings`（`AgentSettingsService` が満たす）。ハンドラは描画と受け付けだけで、トークンの値・認可コード・`id_token_hint`・認可 URL を画面・応答・ログに出さない（NFR-S13）。ブラウザの起動（`platform.BrowserOpener`）と `SecretStore` はインターフェースの背後に置き、テストは偽の実装とモックの OpenAI（`httptest`）・偽の app-server だけを使う（NFR-O06。実際の OpenAI・ChatGPT・Codex を呼ばない）。サインインの完了は、公式は受信口（§7.6）の結果を、Codex は app-server の通知を `Bus` へ流し、画面は `/poll` の `rev_chatgpt`・`rev_codex` で更新する（SSE は使わない。§7.4）。サインイン・解除・サインアウト・エンジンの取得と削除・接続方式の変更・使用量の管理の各ルートは GUI ルーターだけで、リモートルーターに作らない（NFR-S21・S23）。リモートルーターの `get_task`・`run_task`・`agent_disabled` には §2・§3.3 のコード・項目だけを足す |
 | WebSocket（§5・M2。#61） | 閉じコード・メッセージは §5 | ライブラリは `github.com/coder/websocket` v1.8.15。接続は圧縮しない（JPEG）。クライアントからのメッセージの上限（64 KiB）はライブラリの上限（1009 で閉じる）ではなく自前で検査し、4400 で閉じる。置き換えられた古い接続は 4401（§5.2）。`lease` の `holder` は `idle` のときだけ省く（M3: `pending_approval` は承認待ちの要求者の `holder` と、要求者本人かの `mine`）。`ready` の `monitors[]` の形は §5.3 |
 | Web UI（§4・M2。#62） | §4.2 のとおり | ハンドラは `web/handler/remote`（Gin。`router.NewRemote` が `/`・`/viewer`・`/viewer/` のパターンでマウントする）。未登録デバイスのページの選択は `middleware.RemoteConfig.ConnStates`（`service.ConnRequestStates`。読み取り専用。nil なら常に待機）。ページは `pages.Pending` / `Denied` / `Expired`（アクションルートにも同じページを返す）。ミドルウェアの HTML の拒否（`invalid_host` など）は `pages.RemoteError`（ページ）と `atoms.Alert`（アクションルートのフラグメント）。存在しない `monitor` の検証エラーは、ホスト GUI の検証エラーと同じ 422 `invalid_argument` のフォーム再描画（§4.2）。`<remo-screen-viewer>` の `dist/js/screen-viewer.js` はレイアウトが読み込むが、成果物は別の子 Issue（#63）が出す（それまでは 404 で、ライブ画面は出ない） |
 
@@ -711,7 +890,7 @@ ChatGPT へのサインイン（FR-G28）で、ブラウザが認可のあとに
 
 | 項目 | 内容 |
 |------|------|
-| 待ち受け | `127.0.0.1` の空きポートだけ（`localhost`・`0.0.0.0`・tailnet のアドレスでは Listen しない）。サインインの開始（`POST /agent/chatgpt/signin`）で開き、結果の受理・「中止」・5 分のタイムアウト・アプリの終了のいずれかで閉じる。同時に 1 つだけ |
+| 待ち受け | `127.0.0.1` だけ（`localhost`・`0.0.0.0`・tailnet のアドレスでは Listen しない）。**ポートは `1455` → 使えなければ `1457` → どちらも使えなければ OS が選ぶ空きポート**の順に選び、`redirect_uri` は実際に Listen できたポートで組み立てる（`http://127.0.0.1:<ポート>/auth/callback`）。サインインの開始（`POST /agent/chatgpt/signin`）で開き、結果の受理・「中止」・5 分のタイムアウト・アプリの終了のいずれかで閉じる。同時に 1 つだけ |
 | 経路 | `GET /auth/callback` だけ。ほかのパス・メソッドは 404 / 405。`Host` が `127.0.0.1:<そのポート>` でなければ 400。リクエストにクッキー・認証ヘッダー・カスタムヘッダーは要らない（ブラウザのリダイレクトなので付けられない） |
 | 受け取るクエリ | `code`・`state`・`scope`・`client_id`（新規登録のとき）、または `error`（`access_denied` など）・`error_description`。値は運用ログ・監査・応答に出さない（NFR-S13） |
 | 判定 | `state` が、保持しているサインインの `state` と一致する**最初の 1 回**の要求だけを結果として受け取り、閉じる。不一致・`state` が無い・不正な要求は 400 を返して待ちを続ける（5 分で閉じる）。結果の検証（`error`・`client_id`・コードの交換・ID トークン）は FR-G28 (4)〜(6) |
@@ -729,7 +908,7 @@ ChatGPT へのサインイン（FR-G28）で、ブラウザが認可のあとに
 | WebSocket の高解像度 | v1 では 4K 以上でも縮小配信せず、物理解像度のまま配信する。`ready` / `config` に後から `scale` を足せる形にしてあるが、v1 では送らない |
 | ホイールの単位 | §5.3 のとおり、WebSocket の `wheel` の `dx` / `dy` と MCP `scroll` の `amount` はノッチ数。サーバーが `×120` に変換する |
 | 静的ファイルのキャッシュ | `Cache-Control: no-cache` + `ETag`（ビルド ID）（§1） |
-| ChatGPT のプラン経路の GUI・受信口（#49） | サインイン・解除・接続方式の変更・使用量の管理は GUI ルーターだけで、リモートルーターに同名の経路を作らない。サインインの完了の反映は `/poll`（SSE は使わない）。使用量の管理先は `POST /agent/chatgpt/open-usage`（開く URL を実装が固定。`POST /logs/open-folder` と同じ作り）。API キー経路への切り替えは確認モーダルの確定（`confirmed=1`）だけ（自動で切り替えない。NFR-S22）。受信口は `127.0.0.1` だけ（§7.6）。MCP の `get_task` の `error_code`・`connection`・`agent_disabled` の `detail.reason` を足す（高速パスと同様、エラーコード表のコードは増やさない） |
+| ChatGPT のプラン経路の GUI・受信口（#49・#247） | サインイン・解除・サインアウト・エンジンの取得と削除・接続方式の変更・使用量の管理は GUI ルーターだけで、リモートルーターに同名の経路を作らない。サインインの完了の反映は `/poll`（SSE は使わない）。使用量の管理先は `POST /agent/chatgpt/open-usage`（開く URL を実装が固定。`POST /logs/open-folder` と同じ作り）。API キー経路への切り替えは確認モーダルの確定（`confirmed=1`）だけ（自動で切り替えない。NFR-S22）。`chatgpt` ↔ `chatgpt-codex` は確認なしの明示操作（`PUT /agent/connection`）。受信口（§7.6）は `127.0.0.1` だけ。Codex のサインインのコールバックは Codex の子プロセスが開くもの（アプリの受信口ではない）。MCP の `get_task` の `error_code`・`connection`・`agent_disabled` の `detail.reason` を足す（高速パスと同様、エラーコード表のコードは増やさない） |
 
 ### 8.2 実機・実 API で検証する事項
 
@@ -741,7 +920,7 @@ ChatGPT へのサインイン（FR-G28）で、ブラウザが認可のあとに
 | 実機の `CreateProcess` による起動（M1.5） | 登録した `.exe`（引数・作業ディレクトリ付き）が、シェルを経由せず標準権限で起動し、`pid` が返ること。パスや引数に空白・日本語・引用符を含むときに、登録どおりに渡ること。`requireAdministrator` のアプリが `launch_failed`（`elevation_required`）になること |
 | ファイル選択ダイアログ（M1.5） | `POST /apps/pick-file` が、ダイアログを開いている間（長時間を含む）WebView で応答待ちのままタイムアウトせず、選択後に入力欄へパスが入ること。キャンセルで 204 になること。ダイアログが MCP の入力（`key` / `type`）を受けないこと（NFR-S06） |
 | 固定ディスクの判定と実体のパスの解決（#88。ブラックリスト方式の `path` 指定の起動） | 固定ディスク（`DRIVE_FIXED`）上の `.exe` だけが起動でき、UNC・ネットワークドライブ・リムーバブルドライブは `launch_failed`（`access_denied`）、存在しなければ `file_missing` になること。シンボリックリンク・ジャンクション・8.3 短縮名を経由したパスが実体のパスに解決され、拒否リストの照合が実体のパスで効くこと。拒否リストの項目に当たると `app_denied` で起動しないこと（`app_id` で起動する許可リストのアプリも同じ）。`\\?\` の接頭辞が付かないドライブ文字の実体のパスで起動すること |
-| ChatGPT のプラン経路（#49。未確認の点は [非機能要件](../requirements/non-functional.md)「ChatGPT プラン経路: 未確認」） | 既定のブラウザからの戻りがループバックの受信口に届くこと（ブラウザ・セキュリティソフトの影響）、受信口のポートが認可の `redirect_uri` として受理されること、サインインの完了が `/poll` で GUI に反映されること、`POST /agent/chatgpt/open-usage` が既定のブラウザで使用量の設定を開くこと、確認モーダルの確定（`confirmed=1`）が WebView でだけ送られること |
+| ChatGPT のプラン経路（#49・#247。未確認の点は [非機能要件](../requirements/non-functional.md)「ChatGPT プラン経路: 未確認」「Codex 経路: 未確認」） | 既定のブラウザからの戻りがループバックの受信口に届くこと（ブラウザ・セキュリティソフトの影響）、受信口のポート（`1455`・`1457`・空きポート）が認可の `redirect_uri` として受理されること、サインインの完了が `/poll` で GUI に反映されること、`POST /agent/chatgpt/open-usage` が既定のブラウザで使用量の設定を開くこと、確認モーダルの確定（`confirmed=1`）が WebView でだけ送られること、公式のポリシー拒否のコールバックの `error` の形、Codex の子プロセスのコールバックのポートと受信口の衝突、Codex のエンジンの取得（約 88 MB）・サインイン・モデル一覧・`/poll` の `rev_codex` による反映 |
 
 ## 改訂履歴
 
@@ -806,4 +985,14 @@ ChatGPT へのサインイン（FR-G28）で、ブラウザが認可のあとに
 | 1.56 | 2026-11-18 | 製品名を Nefos Remote に改めた（旧名 puppet-remo）。本文の製品名だけを差し替え、ヘッダー `X-Puppet-Remo`・MCP のサーバー名・サブプロトコル名・エラー型の URN・資格情報のターゲット名は変えない | #188 |
 | 1.57 | 2026-11-23 | §7.3 の `PUT /settings` から `log.level` を外し、ログのレベルは環境変数 `PUPPET_REMO_LOG_LEVEL` だけで指定すると明記（実装に合わせた。§7.5 の項目数も 14 → 13 に直した） | #230 |
 | 1.58 | 2026-11-26 | §6 の JSON API（`/api/v1/status`・`monitors`・`lease`・`openapi.json`）を実装した旨に改め、`openapi.json` を表に加えた。§7.5 の M1 の差分から `/api/v1` の「M2 以降」を外した | #232 |
-| 1.59 | 2026-11-27 | 製品名の残りを Nefos Remote に改めた: MCP の `instructions` の説明文（§3.1）と、`own_window` の `input_blocked` のメッセージ例（`the target is a Nefos Remote window`）。MCP のサーバー名 `puppet-remo`・ツール名・エラーコードは変えない | #192 |
+| 1.59 | 2026-11-27 | §2 の `audit_unavailable` に GUI の設定変更を追記。§7.3 の冒頭に、設定変更（`PUT /settings`・`/agent*`・`/apps*`）の fail-closed（監査に書けなければ変更を戻して 503。戻せなければ警告文）を追記（#182） | #182 |
+| 1.60 | 2026-11-27 | 内蔵エージェントの接続方式に `chatgpt-codex` を追加（#247）: §1 のホスト専用の操作、§2 の `agent_disabled` の `detail.reason`（`openai_key_missing` と `codex_*` の 6 種）と失敗コード（`codex_usage_limit` / `codex_unauthorized` / `codex_engine_unavailable` / `codex_error`）、§3.3 の `run_task`・`get_task`（`connection` の値・`openai_steps` の数え方・`error_code`）、§3.4、§7.1 の `/agent`、§7.3 の `PUT /agent`・`PUT /agent/connection`（`chatgpt` ↔ `chatgpt-codex` は確認なし）と `/agent/codex/*` のルート（取得・中止・サインイン・中止・サインアウトの確認・`DELETE /agent/codex`〔`remove_engine`〕・再開・モデル・`PUT /agent/codex`）、§7.4 の `rev_codex`・`#codex-card`。公式経路: §7.6 のポートを `1455` → `1457` → 空きポートに、`POST /agent/chatgpt/signin` のポリシー拒否（`policy_denied`・Codex への案内）、§7.5 の ChatGPT のプラン経路を実装済みの記述に（実装の名前） | #247 |
+| 1.61 | 2026-11-28 | §3.3 の `screenshot` に `window_id`（ウィンドウ単位の撮影。PrintWindow・前面にしない・モニター撮影へ切り替えない）と `include_owned` を追加し、出力に `window_id`・`rect`（対象が最も重なるモニターの縮小座標）・`windows`・`omitted`、拒否（`window_not_found`・自ウィンドウ `own_window` / `elevated_window` / `target_minimized` / `target_unsupported` / `capture_unavailable` の `input_blocked`）を追記。`window_id` を省略したときの動作は変更なし | #269（FR-M26） |
+| 1.62 | 2026-11-28 | §3.3 に `find_ui_element`（UI 要素を名前・AutomationId・ControlType で探す。FR-M28。#267）と `wait_for`（ウィンドウ・UI 要素が現れる・消えるまで待つ。タイムアウトは結果で候補を返す。FR-M29。#266）を追加し、`get_ui_tree` の各ノードに `control_type`・`automation_id`・`class_name`・`patterns`・`offscreen` と要素 ID を出すようにした。§2 に `stale_element`（409）を追加 | #266・#267 |
+| 1.63 | 2026-11-28 | ホストの実入力による一時停止（FR-M30。#270）: §2 に `input_paused`（409）、§3 の `get_control_status` に `paused`・`resumes_at` など、WebSocket の `error` に `input_paused`、§7.3 の設定項目に `hostinput.pause_enabled`・`hostinput.pause_idle_sec` | ホストの人の操作とリモートの入力の取り合いを避けるため |
+| 1.64 | 2026-11-28 | ファイル転送の MCP ツール `put_file` / `get_file` / `list_files` / `delete_file`（FR-M27。#264）を追加: §2 に `file_not_found`（404）・`file_too_large`（413）・`file_store_full`（507）、§3.1 の `instructions`、§3.3 のツール表と「ファイル転送」節（パスの規則・リンクの拒否・1 回 512 KiB と `offset` での分割・SHA-256 と大きさ・検査の順序・監査）、§7.3 の `PUT /settings` に `file_transfer.*` | #264 |
+| 1.65 | 2026-11-28 | §3.3 に `ui_action`（UI 要素を UI Automation のパターンで操作する。カーソル・フォーカスを動かさない。FR-M31。#268）を追加。§2 に `pattern_unsupported`・`element_disabled`・`element_read_only`・`ui_action_failed`（いずれも 409）を追加 | #268 |
+| 1.66 | 2026-11-28 | コマンド実行の MCP ツール `run_command` / `list_commands`（FR-M32。#265）を追加: §2 に `command_disabled`（403）・`command_not_found`（404）・`command_allowlist_invalid`（503）・`command_start_failed`（502）、§3.1 の `instructions`、§3.3 のツール表と「コマンド実行」節（既定オフ・許可リストの項目だけ・名前と型つきの引数だけ・シェルを使わない・型・タイムアウトと出力の上限・文字コード・検査の順序・監査）、§7.3 の `PUT /settings` に `command.*` | #265 |
+| 1.67 | 2026-11-28 | §3.3 の `ui_action` に `scroll_into_view`（ScrollItem の ScrollIntoView）と `set_range_value`（RangeValue の SetValue。`number` 引数。範囲外は丸めず `invalid_argument`）を追加。`element_read_only` の対象に `set_range_value` を追加（FR-M31。#278） | #278 |
+| 1.68 | 2026-12-12 | ネイティブアプリの QA 向けの拡張（#310）: §3.3 のツール表に `close_window`（WM_CLOSE 相当の穏やかな終了。FR-M33）を追加。`get_ui_tree` に `element_id`（部分木）、`find_ui_element` に `within`・`nth`・`value`／`value_redacted`（パスワード欄は値を伏せて矩形だけ返す）、`acquire_control` に `window_id`、`resume_target` ツール、`get_control_status` に `scope`、initialize の `capabilities.experimental["puppet-remo"]`（`scoped_lease` ほか）を追加。`scoped_lease_unsupported`（`invalid_argument` の `detail.reason`）を追加 | #310 |
+| 1.69 | 2026-12-14 | 製品名の残りを Nefos Remote に改めた: MCP の `instructions` の説明文（§3.1）と、`own_window` の `input_blocked` のメッセージ例（`the target is a Nefos Remote window`）。MCP のサーバー名 `puppet-remo`・ツール名・エラーコードは変えない | #192 |

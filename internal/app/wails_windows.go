@@ -93,11 +93,11 @@ func (h *WailsHost) serveGUI(w http.ResponseWriter, r *http.Request) {
 // Windows は承認ダイアログ・オーバーレイを開く Windows を返す（app.Config.Windows に渡す）。ウィンドウの生成は Run が Wails を動かしたあとに起きる。
 func (h *WailsHost) Windows() Windows { return wailsWindows{h} }
 
-// ウィンドウの下地色（CSS の読み込み前に見える色）。static/src/css/app.css のトークン --bone と同じ値で、
-// OS の外観に合わせる（ライト #f5f5f4 / ダーク #050505）。トークンを変えたらここも合わせる。
+// ウィンドウの下地色（CSS の読み込み前に見える色）。static/src/css/app.css のトークン --page と同じ値で、
+// OS の外観に合わせる（ライト #f5f5f4 / ダーク #0e0e0e。ダークは読み込み後にページ側が光・フェード・粒を重ねる）。トークンを変えたらここも合わせる。
 var (
 	windowBackgroundLight = application.NewRGB(245, 245, 244)
-	windowBackgroundDark  = application.NewRGB(5, 5, 5)
+	windowBackgroundDark  = application.NewRGB(14, 14, 14)
 )
 
 // windowBackground は OS の外観（ライト / ダーク）に合う下地色を返す。
@@ -183,7 +183,7 @@ func (h *WailsHost) Run(a *App) error {
 	})
 
 	h.main.Store(win)
-	// トレイに常駐する間に OS の外観が変わっても、ウィンドウの下地をページの背景（--bone）に合わせ続ける。
+	// トレイに常駐する間に OS の外観が変わっても、ウィンドウの下地をページの地（--page）に合わせ続ける。
 	h.wails.Event.OnApplicationEvent(events.Windows.SystemThemeChanged, func(*application.ApplicationEvent) {
 		win.SetBackgroundColour(h.windowBackground())
 	})

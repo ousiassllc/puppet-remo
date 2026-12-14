@@ -44,10 +44,10 @@ templ UpdatePanel(v view.UpdatePanel) {
 					}
 				}
 				if v.Updatable && v.Latest == nil && v.Error == "" && v.LastChecked != "" {
-					<p class="text-base text-ink" data-update="up-to-date">新しい版はありません。</p>
+					<p class="text-sm text-ink" data-update="up-to-date">新しい版はありません。</p>
 				}
 				if v.Latest != nil {
-					<div class="space-y-2 rounded-md bg-bone p-4" data-update="latest">
+					<div class="space-y-2 rounded-md bg-bone p-4 dark:bg-surface-sel" data-update="latest">
 						<div class="flex flex-wrap items-center gap-2">
 							<span class="text-sm text-ink">新しい版: <code class="break-all" data-field="latest-version">{ v.Latest.Version }</code></span>
 							if v.Latest.Verified {
@@ -56,14 +56,14 @@ templ UpdatePanel(v view.UpdatePanel) {
 								@atoms.Badge(atoms.BadgeWarn, "適用できません")
 							}
 							if v.Latest.PublishedAt != "" {
-								<span class="text-xs text-mute"><span class="font-mono">{ v.Latest.PublishedAt }</span> 公開</span>
+								<span class="text-desc text-mute dark:text-mute-on-soft"><span class="font-mono">{ v.Latest.PublishedAt }</span> 公開</span>
 							}
 						</div>
 						if !v.Latest.Verified && v.Latest.Reject != "" {
 							<p class="text-sm text-ink" data-update="reject">{ v.Latest.Reject }</p>
 						}
 						if v.Latest.Notes != "" {
-							<pre class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md bg-bone p-4 font-sans text-sm text-ink" { atoms.ScrollRegion("リリースノート")... } data-field="release-notes">{ v.Latest.Notes }</pre>
+							<pre class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md bg-bone p-4 font-sans text-sm text-ink dark:opaque-surface" { atoms.ScrollRegion("リリースノート")... } data-field="release-notes">{ v.Latest.Notes }</pre>
 						}
 					</div>
 				}

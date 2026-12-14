@@ -16,6 +16,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -59,15 +60,25 @@ type Platform struct {
 	Launcher   platform.AppLauncher
 	FilePicker platform.FilePicker
 	Hotkey     platform.Hotkey
+	// HostInput はホストの人の実際のマウス・キーボード操作の検知（#270。FR-M30）。設定 hostinput.pause_enabled が有効の間だけ監視し、
+	// 検知した間はリモートの入力を一時停止する（service.HostInputPauser）。
+	HostInput platform.HostInputWatcher
 	// Power はリース保持中のスリープ・画面オフの抑止（NFR-A05）。
 	Power platform.Power
 	// Autostart はログオン時の自動起動の登録（FR-S08）。nil なら設定画面に項目を出さない。
 	Autostart service.Autostart
 	// Installer は署名検証済みの更新のインストーラの起動（FR-H09。#74）。service.Updater が唯一の呼び出し元。
 	Installer platform.Installer
-	// Secrets は API キー（OpenAI・TypeSafe）を置く資格情報マネージャー（NFR-S14。FR-G14）。エージェント（openai.Model）・高速パス
-	// （typesafe.Chooser）は呼び出しのたびにここから読み、ホスト GUI のキー管理（service.AgentSettings）が登録・削除する。
+	// Secrets は API キー（OpenAI・TypeSafe）と ChatGPT の OAuth トークンを置く資格情報マネージャー（NFR-S14。FR-G14）。エージェント
+	// （openai.Model）・高速パス（typesafe.Chooser）は呼び出しのたびにここから読み、ホスト GUI のキー管理（service.AgentSettings）・
+	// ChatGPT のサインイン（service.ChatGPTAuth）が登録・削除する。
 	Secrets platform.SecretStore
+	// Browser は ChatGPT のサインイン・使用量の管理・Codex のログインで、既定のブラウザに固定の https の URL を開く（FR-G28・G30。#247）。
+	Browser platform.BrowserOpener
+	// Files はファイル転送（MCP の put_file / get_file / list_files / delete_file。#264）の置き場所への出し入れ。service.FileTransfer が唯一の呼び出し元。
+	Files platform.FileStore
+	// Commands はコマンド実行（MCP の run_command。#265）の起動。service.CommandExec が唯一の呼び出し元。
+	Commands platform.CommandRunner
 }
 
 // UpdateOptions は更新（service.Updater。#74）の設定の上書き。ゼロ値なら本番の既定（埋め込みの公開鍵・GitHub・6 時間ごと）。
@@ -97,6 +108,15 @@ type Config struct {
 	Static http.Handler
 	// Logs はホスト GUI のログ画面が読むアプリのログ（NewLogReader。FR-H13）。
 	Logs service.AppLog
+	// DataDir はアプリのデータディレクトリ（%LOCALAPPDATA%\puppet-remo）。Codex の経路の専用 CODEX_HOME（codex-home）と空の作業
+	// ディレクトリ（codex-work）をその下に置く（#247）。必須。
+	DataDir string
+	// InboxDir はファイル転送の既定の置き場所（DefaultInboxDir。ホストが設定画面で別の場所を決めていなければここを使う。#264）。
+	// 絶対パスで、DataDir と重ならないこと（重なると、ファイル転送は使えない）。必須。
+	InboxDir string
+	// CodexEngineDir は Codex のエンジン（app-server）の置き場所（`<実行ファイルのディレクトリ>\codex`。#247）。空ならエンジンを取得しない
+	// （Codex の経路は unsupported）。
+	CodexEngineDir string
 
 	Clock   tailnet.Clock // nil なら tailnet.SystemClock
 	IDs     domain.IDGen  // nil なら ULID
@@ -113,8 +133,10 @@ type Config struct {
 	// OpenAIModel と TypeSafeChooser は、エージェントが呼ぶ OpenAI・TypeSafe を差し替える口。**テストとオフラインのデモ専用**で、
 	// 利用者の設定項目ではない（config・GUI には出さない）。nil なら本物のクライアント（service.NewAgentModel・NewAgentChooser。キーは
 	// Platform.Secrets の puppet-remo/openai・puppet-remo/typesafe から呼び出しのたびに読む）を使う。
+	// ChatGPTModel は接続方式 chatgpt の Model の差し替え口（同じくテスト・デモ専用）。nil なら service.NewChatGPTAgentModel。
 	OpenAIModel     service.AgentModel
 	TypeSafeChooser service.AgentChooser
+	ChatGPTModel    service.AgentModel
 
 	// Closers は Shutdown の最後（監査のキューを書き切ったあと）に閉じる。DB・プラットフォームの資源を渡す。
 	Closers []io.Closer
@@ -140,6 +162,8 @@ type App struct {
 	agent    *service.AgentService         // 内蔵エージェント（FR-G。run_task / get_task / cancel_task の実体）
 	tasks    service.TaskAdmin             // ホスト GUI のタスク画面・ダッシュボード（FR-H10）
 	agentCfg *service.AgentSettingsService // エージェント設定（FR-H11）と、Agent・FastPath・RuleJudge が設定を読む窓口
+	chatgpt  *service.ChatGPTAuthService   // 公式の Sign in with ChatGPT の認可と接続の状態（FR-G25〜G30）
+	codex    *service.CodexAuthService     // Codex の app-server の経路のエンジン・ログイン・接続の状態（#247）
 	authz    service.Authz
 	audit    *service.Audit
 	admin    service.HostAdmin
@@ -155,6 +179,8 @@ type App struct {
 	maint      *service.Maintenance
 	listen     *listenSupervisor
 	hotkey     *KillSwitchHotkey
+	hostPause  *service.HostInputPauser // ホストの実入力による一時停止（#270）
+	hostInput  *hostInputMonitor
 	settings   service.HostSettingsService
 	updater    service.Updater        // 更新の確認・適用（FR-H09）
 	quit       atomic.Pointer[func()] // アプリを終える関数（Wails の起動後に SetQuit で入る）
@@ -200,8 +226,8 @@ func (c Config) validate() error {
 	case c.Repo == nil:
 		return errors.New("app: Repo is required")
 	case p.Capturer == nil, p.Input == nil, p.Windows == nil, p.Clipboard == nil, p.UI == nil, p.Launcher == nil, p.FilePicker == nil,
-		p.Hotkey == nil, p.Power == nil, p.Installer == nil, p.Secrets == nil:
-		return errors.New("app: Platform requires Capturer, Input, Windows, Clipboard, UI, Launcher, FilePicker, Hotkey, Power, Installer and Secrets")
+		p.Hotkey == nil, p.HostInput == nil, p.Power == nil, p.Installer == nil, p.Secrets == nil, p.Browser == nil, p.Files == nil, p.Commands == nil:
+		return errors.New("app: Platform requires Capturer, Input, Windows, Clipboard, UI, Launcher, FilePicker, Hotkey, HostInput, Power, Installer, Secrets, Browser, Files and Commands")
 	case c.Windows == nil:
 		return errors.New("app: Windows is required")
 	case c.Watcher == nil, c.WhoIs == nil:
@@ -210,6 +236,10 @@ func (c Config) validate() error {
 		return errors.New("app: Static is required")
 	case c.Logs == nil:
 		return errors.New("app: Logs is required")
+	case c.DataDir == "":
+		return errors.New("app: DataDir is required")
+	case c.InboxDir == "":
+		return errors.New("app: InboxDir is required")
 	}
 	return nil
 }
@@ -273,24 +303,85 @@ func (a *App) build(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("app registry: %w", err)
 	}
+	// ChatGPT のプランの経路（公式の Sign in with ChatGPT。FR-G25〜G30）の認可と接続の状態。起動時はネットワークを使わない。
+	// 解除で中断するのは chatgpt の経路のタスクだけ（a.agent は Start の前に必ず入る）。
+	a.chatgpt, err = service.NewChatGPTAuth(service.ChatGPTAuthConfig{
+		Settings: settings, Secrets: p.Secrets, Browser: p.Browser, Audit: audit, Bus: a.bus, Clock: cfg.Clock, Logger: a.log,
+		CancelTasks: func(reason string) string { return a.agent.CancelConnection(domain.ConnectionChatGPT, reason) },
+	})
+	if err != nil {
+		return fmt.Errorf("chatgpt auth: %w", err)
+	}
+	// Codex の app-server の経路（#247）。エンジンの取得・ログインはホスト GUI の操作だけが始める。ログアウトで中断するのは
+	// chatgpt-codex の経路のタスクだけ。アプリは Codex のトークンを読まず保存しない（app-server の専用 CODEX_HOME に任せる）。
+	a.codex, err = service.NewCodexAuth(service.CodexAuthConfig{
+		EngineDir: cfg.CodexEngineDir, DataDir: cfg.DataDir, Browser: p.Browser, Settings: settings, Audit: audit, Bus: a.bus,
+		Clock: cfg.Clock, Logger: a.log, AppVersion: cfg.Version,
+		CancelTasks: func(reason string) string { return a.agent.CancelConnection(domain.ConnectionChatGPTCodex, reason) },
+	})
+	if err != nil {
+		return fmt.Errorf("codex auth: %w", err)
+	}
 	// エージェント設定。Cancel（無効化・OpenAI キーの削除でタスクを中断）は Agent の組み立て後に結ばれる（a.agent は Start の前に必ず入る）。
 	a.agentCfg, err = service.NewAgentSettings(service.AgentSettingsConfig{
 		Settings: settings, Secrets: p.Secrets, Audit: audit, Clock: cfg.Clock, Logger: a.log,
-		Cancel: func(reason string) { a.agent.CancelAll(reason) },
+		Cancel:  func(reason string) { a.agent.CancelAll(reason) },
+		ChatGPT: a.chatgpt,
+		Codex:   a.codex,
 	})
 	if err != nil {
 		return fmt.Errorf("agent settings: %w", err)
 	}
+	// 接続方式の移行（FR-G25）: 未設定のまま起動し、OpenAI API キーが登録済みなら openai_api_key を一度だけ保存する。
+	if err := a.agentCfg.MigrateConnection(ctx); err != nil {
+		return fmt.Errorf("agent connection: %w", err)
+	}
+	// ホストの実入力による一時停止（#270）。検知（hostInput）は Start が、設定が有効なら動かす。
+	pausePolicy, err := service.LoadHostInputPolicy(ctx, settings)
+	if err != nil {
+		return fmt.Errorf("host input pause settings: %w", err)
+	}
+	a.hostPause, err = service.NewHostInputPauser(service.HostInputPauserConfig{Clock: cfg.Clock, Audit: audit, Logger: a.log, Policy: pausePolicy})
+	if err != nil {
+		return fmt.Errorf("host input pause: %w", err)
+	}
+	a.hostInput = newHostInputMonitor(p.HostInput, a.hostPause.NoteHostInput)
 	// agent のアクションだけが Judge（RuleJudge。失敗・2 秒の超過は承認を求める fail-closed）と承認（judge_action）を通る。
 	control, err := service.NewControl(service.ControlConfig{
 		Capturer: p.Capturer, Input: p.Input, Windows: p.Windows, Clipboard: p.Clipboard, UI: p.UI,
 		Launcher: p.Launcher, Apps: a.apps,
-		Leases: a.leases, Kill: killMgr, Settings: settings, Audit: audit, Clock: cfg.Clock, Logger: a.log,
+		Leases: a.leases, Kill: killMgr, HostPause: a.hostPause, Settings: settings, Audit: audit, Clock: cfg.Clock, Logger: a.log,
 		Judge:    service.FailClosed(service.Chain(service.NewRuleJudge(a.agentCfg)), judgeTimeout),
 		Approval: a.approval,
 	})
 	if err != nil {
 		return fmt.Errorf("control: %w", err)
+	}
+	// ファイル転送。置き場所・上限は settings の file_transfer.*（ホスト GUI の設定画面だけが書く）。アプリのデータフォルダとは重ねない。
+	files, err := service.NewFileTransfer(service.FileTransferConfig{
+		Files: p.Files, Leases: a.leases, Kill: killMgr, Settings: settings, DefaultRoot: cfg.InboxDir,
+		ProtectedDirs: []string{cfg.DataDir}, Audit: audit, Clock: cfg.Clock, Logger: a.log,
+	})
+	if err != nil {
+		return fmt.Errorf("file transfer: %w", err)
+	}
+	// 停止に入ったら、押下中のキー・ボタンを離す（以後の入力は断られ、離す操作も届かないため）。実入力のフックのスレッドを待たせない。
+	a.hostPause.SetOnPause(func() {
+		go func() {
+			if err := control.ReleaseInput(); err != nil {
+				a.log.Warn("releasing held input after the host took over failed", "err", err)
+			}
+		}()
+	})
+	// コマンド実行。ON/OFF（既定 OFF）と許可リストのファイルの場所は settings の command.*（ホスト GUI の設定画面だけが書く）。
+	// 許可リストの既定の場所はデータフォルダの中（リモートが書けるファイル転送の置き場所とは重ならない）。
+	commands, err := service.NewCommandExec(service.CommandExecConfig{
+		Runner: p.Commands, Files: files, Leases: a.leases, Kill: killMgr, Settings: settings,
+		DefaultAllowlistPath: filepath.Join(cfg.DataDir, CommandAllowlistFile), DefaultInboxRoot: cfg.InboxDir,
+		Audit: audit, Clock: cfg.Clock, Logger: a.log,
+	})
+	if err != nil {
+		return fmt.Errorf("command exec: %w", err)
 	}
 	if err := a.buildAgent(control, killMgr); err != nil {
 		return err
@@ -306,8 +397,16 @@ func (a *App) build(ctx context.Context) error {
 		return fmt.Errorf("authz: %w", err)
 	}
 
+	windowPicker := service.NewWindowPicker(p.Windows, killMgr)
+	// 入力スコープ（acquire_control の window_id・resume_target）は、対象グループを PrintWindow で撮れる構成（platform.GroupCapturer）のときだけ MCP に出す。
+	// 撮れない構成では、対象の窓へ束縛しても入力の前の撮影の確認で止まるだけなので、最初から使えないと capabilities で知らせる。
+	var scopedWindows service.WindowPicker
+	if _, ok := p.Capturer.(platform.GroupCapturer); ok {
+		scopedWindows = windowPicker
+	}
 	a.mcp, err = mcp.New(mcp.Config{
-		Control: control, Leases: a.leases, Audit: audit, Agent: a.agent, Version: cfg.Version, Logger: a.log,
+		Control: control, Leases: a.leases, Audit: audit, Agent: a.agent, Files: files, Commands: commands, HostInput: a.hostPause, Version: cfg.Version, Logger: a.log,
+		ScopedWindows: scopedWindows,
 		// 連鎖（web/middleware）が認証した主体を MCP サーバーへ渡す。mcp は web を import できない。
 		Principal:        func(r *http.Request) (service.Principal, bool) { return middleware.PrincipalFrom(r.Context()) },
 		OnSessionsChange: func() { a.bus.Publish(service.Event{Topic: service.TopicSessions}) },
@@ -317,6 +416,7 @@ func (a *App) build(ctx context.Context) error {
 	}
 	// キルスイッチの発動で全 MCP セッションを閉じる（各セッションのリースは切断の検知で解放される）。
 	killMgr.RegisterCloser("mcp-sessions", a.mcp.CloseSessions)
+	killMgr.RegisterCloser("commands", commands.CancelAll) // 実行中のコマンドも止める（#265）
 	a.kill = service.NewNotifyingKillSwitch(killMgr, a.bus)
 
 	// 画面配信とビューアのセッション（viewer_id）。キルスイッチの発動で全ビューアを閉じるクローザー（web-sessions）は
@@ -390,7 +490,7 @@ func (a *App) build(ctx context.Context) error {
 	}
 	a.web, err = webremote.New(webremote.Deps{
 		Sessions: a.viewers, Leases: a.leases, Control: control, Settings: a.settings, Tasks: a.tasks, Clock: cfg.Clock, Logger: a.log,
-		Windows: service.NewWindowPicker(p.Windows, killMgr),
+		Windows: windowPicker,
 	})
 	if err != nil {
 		return fmt.Errorf("web ui: %w", err)
@@ -440,6 +540,7 @@ func (a *App) buildRouters(kill service.KillSwitchState) error {
 	h, err := gui.New(gui.Deps{
 		Status: a.tracker, Sessions: a.mcp, Leases: a.leases, KillSwitch: a.kill, Admin: a.admin, Approval: a.approval,
 		Settings: a.settings, Apps: a.apps, Logs: cfg.Logs, Updates: a.updater, Tasks: a.tasks, AgentSettings: a.agentCfg, Audit: service.NewAuditReader(cfg.Repo.Audit(), cfg.Repo.Thumbs()), Events: a.bus, Clock: cfg.Clock, Logger: a.log,
+		ChatGPT: a.chatgpt, Codex: a.codex,
 	})
 	if err != nil {
 		return fmt.Errorf("gui handler: %w", err)
@@ -467,6 +568,10 @@ func (a *App) buildAgent(control service.Control, kill *service.KillSwitchManage
 	if chooser == nil {
 		chooser = service.NewAgentChooser(p.Secrets)
 	}
+	chatgptModel := cfg.ChatGPTModel
+	if chatgptModel == nil {
+		chatgptModel = service.NewChatGPTAgentModel(a.chatgpt)
+	}
 	fast, err := service.NewFastPath(service.FastPath{
 		UI: p.UI, Control: control, Chooser: chooser, Settings: a.agentCfg, Disabler: a.agentCfg, Audit: a.audit, Bus: a.bus, Logger: a.log,
 	})
@@ -476,6 +581,8 @@ func (a *App) buildAgent(control service.Control, kill *service.KillSwitchManage
 	a.agent, err = service.NewAgent(service.AgentServiceConfig{
 		Tasks: cfg.Repo.Tasks(), Clients: cfg.Repo.Clients(), Settings: a.agentCfg, Control: control, Leases: a.leases, Kill: kill,
 		Approval: a.approval, Model: model, Windows: cfg.Platform.Windows, Fast: fast, Audit: a.audit, Bus: a.bus, Disabler: a.agentCfg, Clock: cfg.Clock, IDs: cfg.IDs, Logger: a.log,
+		ChatGPTModel: chatgptModel, ChatGPT: a.chatgpt,
+		CodexModel: a.codex.Model(), Codex: a.codex,
 	})
 	if err != nil {
 		return fmt.Errorf("agent: %w", err)

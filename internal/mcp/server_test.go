@@ -40,9 +40,15 @@ var wantTools = map[string]bool{ // 値は readOnlyHint
 	"clipboard_read":     true,
 	"clipboard_write":    false,
 	"get_ui_tree":        true,
+	"find_ui_element":    true,
+	"wait_for":           true,
+	"ui_action":          false,
 	"acquire_control":    false,
 	"release_control":    false,
 	"get_control_status": true,
+	// ネイティブアプリの QA 向けの拡張（#310 R2・R3）
+	"close_window":  false,
+	"resume_target": false,
 	// M1.5
 	"list_launchable_apps": true,
 	"launch_app":           false,
@@ -50,6 +56,14 @@ var wantTools = map[string]bool{ // 値は readOnlyHint
 	"run_task":    false,
 	"get_task":    true,
 	"cancel_task": false,
+	// ファイル転送（#264）
+	"put_file":    false,
+	"get_file":    true,
+	"list_files":  true,
+	"delete_file": false,
+	// コマンド実行（#265）
+	"run_command":   false,
+	"list_commands": true,
 }
 
 // ownWindowHints は、puppet-remo 自身のウィンドウについて説明に含めるべき語（ツール名 → 語）。
@@ -76,12 +90,15 @@ func TestInitializeAndToolList(t *testing.T) {
 		"already open window forward", "reused_existing_window", "screenshot or list_windows before typing",
 		"never captured in screenshots", "input_blocked", "own_window", "own_windows", "blocked: true",
 		"run_task", "get_task", "cancel_task", "asynchronously", "agent_disabled", "Only one task runs at a time",
-		"untrusted", "only the model's claim", "nor any new window", "Nefos Remote lets you operate", "Nefos Remote's own windows"} {
+		"untrusted", "only the model's claim", "nor any new window",
+		"put_file", "get_file", "list_files", "delete_file", "transfer folder", "SHA-256", "run_command", "allowlist",
+		"close_window", "resume_target", "scoped_lease",
+		"Nefos Remote lets you operate", "Nefos Remote's own windows"} {
 		if !strings.Contains(init.Instructions, want) {
 			t.Errorf("Instructions lack %q: %s", want, init.Instructions)
 		}
 	}
-	if strings.Contains(init.Instructions, "puppet-remo") {
+	if namesOldProduct(init.Instructions) {
 		t.Errorf("Instructions name the product puppet-remo, want Nefos Remote: %s", init.Instructions)
 	}
 
@@ -99,7 +116,7 @@ func TestInitializeAndToolList(t *testing.T) {
 		if tool.Description == "" {
 			t.Errorf("%s has no description", tool.Name)
 		}
-		if strings.Contains(tool.Description, "puppet-remo") {
+		if namesOldProduct(tool.Description) {
 			t.Errorf("%s description names the product puppet-remo, want Nefos Remote: %s", tool.Name, tool.Description)
 		}
 		// puppet-remo 自身のウィンドウは写らないが入力は拒否される。事前の手がかり（NFR-S06）。
@@ -556,4 +573,9 @@ func TestCloseSessionsReturnsWhenContextEndsWhileAToolIsStuck(t *testing.T) {
 		t.Fatal("the released call never returned")
 	}
 	eventually(t, "all sessions to leave the table", func() bool { return len(e.srv.Sessions()) == 0 })
+}
+
+// namesOldProduct は、説明文が製品名として puppet-remo を使っているか。capabilities の鍵 `["puppet-remo"]`（プロトコル上の識別子。CapabilitiesKey）は製品名ではないので数えない。
+func namesOldProduct(text string) bool {
+	return strings.Contains(strings.ReplaceAll(text, `["puppet-remo"]`, ""), "puppet-remo")
 }

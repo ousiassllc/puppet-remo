@@ -84,10 +84,10 @@ func colorRef(rgb uint32) uint32 {
 }
 
 // overlayColorsFor は OS のアプリのテーマ（dark）に合わせた色。ライトは --ink #050505・--bone #f5f5f4・--surface #ffffff、
-// ダークは --ink #ffffff・--bone #050505・--surface #141414（app.css の :root と [data-theme="dark"]）。
+// ダークは --ink #ffffff・--bone #141413・--surface #1c1c1a（app.css の :root と [data-theme="dark"]）。
 func overlayColorsFor(dark bool) overlayColors {
 	if dark {
-		return overlayColors{Outer: colorRef(0xffffff), Inner: colorRef(0x050505), LabelBG: colorRef(0x141414), LabelText: colorRef(0xffffff)}
+		return overlayColors{Outer: colorRef(0xffffff), Inner: colorRef(0x141413), LabelBG: colorRef(0x1c1c1a), LabelText: colorRef(0xffffff)}
 	}
 	return overlayColors{Outer: colorRef(0x050505), Inner: colorRef(0xf5f5f4), LabelBG: colorRef(0xffffff), LabelText: colorRef(0x050505)}
 }

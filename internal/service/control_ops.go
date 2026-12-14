@@ -116,6 +116,10 @@ func (c *control) plan(ctx context.Context, op domain.Op) (plan, error) {
 		if o.ID == "" {
 			return plan{}, domain.ErrInvalidArgument.WithMsg("window id is required")
 		}
+	case domain.CloseWindow:
+		if o.ID == "" {
+			return plan{}, domain.ErrInvalidArgument.WithMsg("window id is required")
+		}
 	case domain.ClipboardRead:
 	case domain.ClipboardWrite:
 		if len(o.Text) > maxClipboardBytes {
@@ -134,7 +138,27 @@ func (c *control) plan(ctx context.Context, op domain.Op) (plan, error) {
 		if o.MaxNodes == 0 {
 			o.MaxNodes = defaultUITreeNodes
 		}
+		if o.ElementID != "" {
+			// 部分木の根の要素のウィンドウが対象（InputGuard・Judge・スコープの検査は WindowID で見る）。window_id は、あれば要素のウィンドウと同じであること。
+			ref, err := domain.ParseElementRef(o.ElementID)
+			if err != nil {
+				return plan{}, err
+			}
+			if o.WindowID != "" && o.WindowID != ref.WindowID() {
+				return plan{}, domain.ErrInvalidArgument.WithMsg("window_id does not match the window of element_id (omit window_id)")
+			}
+			o.WindowID = ref.WindowID()
+		}
 		return plan{op: o}, nil
+	case domain.FindUIElement:
+		o, err := planFindUIElement(o)
+		return plan{op: o}, err
+	case domain.WaitFor:
+		o, err := planWaitFor(o)
+		return plan{op: o}, err
+	case domain.UIAction:
+		o, err := planUIAction(o)
+		return plan{op: o}, err
 	default:
 		return plan{}, domain.ErrInvalidArgument.WithMsg(fmt.Sprintf("unsupported operation %T", op))
 	}
@@ -262,7 +286,15 @@ func (c *control) execute(ctx context.Context, p plan, sr *scopeRun) (Result, er
 			return Result{}, err
 		}
 		defer unlock()
-	case domain.FocusWindow:
+	case domain.FocusWindow, domain.CloseWindow:
+		if sr != nil {
+			unlock, err := c.lockInput(ctx)
+			if err != nil {
+				return Result{}, err
+			}
+			defer unlock()
+		}
+	case domain.UIAction:
 		if sr != nil {
 			unlock, err := c.lockInput(ctx)
 			if err != nil {
@@ -353,6 +385,12 @@ func (c *control) execute(ctx context.Context, p plan, sr *scopeRun) (Result, er
 			return Result{}, err
 		}
 		return Result{}, c.windows.Focus(ctx, o.ID)
+	case domain.CloseWindow:
+		// スコープ付きのリースは、閉じる窓が対象グループ G のメンバーであること（FocusWindow と同じ）。
+		if err := verify(scopeCheck{focusID: o.ID}); err != nil {
+			return Result{}, err
+		}
+		return Result{}, c.windows.Close(ctx, o.ID)
 	case domain.ClipboardRead:
 		text, err := c.clipboard.ReadText(ctx)
 		return Result{Text: truncateUTF8(text, maxClipboardBytes)}, err
@@ -362,11 +400,29 @@ func (c *control) execute(ctx context.Context, p plan, sr *scopeRun) (Result, er
 		}
 		return Result{}, c.clipboard.WriteText(ctx, o.Text)
 	case domain.GetUITree:
-		tree, err := c.ui.Tree(ctx, o.WindowID, o.MaxDepth, o.MaxNodes)
+		var (
+			tree domain.UINode
+			err  error
+		)
+		if o.ElementID != "" {
+			var ref domain.ElementRef
+			if ref, err = domain.ParseElementRef(o.ElementID); err != nil {
+				return Result{}, err
+			}
+			tree, err = c.ui.Subtree(ctx, ref, o.MaxDepth, o.MaxNodes)
+		} else {
+			tree, err = c.ui.Tree(ctx, o.WindowID, o.MaxDepth, o.MaxNodes)
+		}
 		if err != nil {
 			return Result{}, err
 		}
 		return Result{Tree: &tree}, nil
+	case domain.FindUIElement:
+		return c.findElement(ctx, o)
+	case domain.WaitFor:
+		return c.waitFor(ctx, o)
+	case domain.UIAction:
+		return c.actUI(ctx, o, sr)
 	}
 	return Result{}, domain.ErrInvalidArgument.WithMsg(fmt.Sprintf("unsupported operation %T", p.op))
 }
@@ -426,16 +482,75 @@ func describeOp(op domain.Op, res Result) (tool string, args map[string]any) {
 		return "type", map[string]any{"text_len": utf8.RuneCountInString(o.Text)}
 	case domain.FocusWindow:
 		return "focus_window", map[string]any{"id": o.ID}
+	case domain.CloseWindow:
+		return "close_window", map[string]any{"window_id": o.ID}
 	case domain.ClipboardRead:
 		return "clipboard_read", map[string]any{"text_len": utf8.RuneCountInString(res.Text)}
 	case domain.ClipboardWrite:
 		return "clipboard_write", map[string]any{"text_len": utf8.RuneCountInString(o.Text)}
 	case domain.GetUITree:
-		return "get_ui_tree", map[string]any{"window_id": o.WindowID, "max_depth": o.MaxDepth, "max_nodes": o.MaxNodes}
+		args = map[string]any{"window_id": o.WindowID, "max_depth": o.MaxDepth, "max_nodes": o.MaxNodes}
+		if o.ElementID != "" {
+			args["element_id"] = auditShort(o.ElementID)
+		}
+		return "get_ui_tree", args
+	case domain.FindUIElement:
+		args = locatorArgs(o.Window, &o.Element)
+		args["max_results"] = o.MaxResults
+		if o.Within != "" {
+			args["within"] = auditShort(o.Within)
+		}
+		if o.Nth != nil {
+			args["nth"] = *o.Nth
+		}
+		if res.Found != nil {
+			args["count"] = len(res.Found.Elements)
+		}
+		return "find_ui_element", args
+	case domain.WaitFor:
+		args = locatorArgs(o.Window, o.Element)
+		args["state"] = string(o.State)
+		args["timeout_ms"] = o.Timeout.Milliseconds()
+		if res.Waited != nil {
+			args["matched"] = res.Waited.Satisfied
+			args["waited_ms"] = res.Waited.Elapsed.Milliseconds()
+		}
+		return "wait_for", args
+	case domain.UIAction:
+		return "ui_action", uiActionArgs(o, res)
 	case domain.Wait:
 		return "wait", map[string]any{"ms": o.Duration.Milliseconds()}
 	}
 	return "unknown", map[string]any{"type": fmt.Sprintf("%T", op)}
+}
+
+// locatorMaxRunes は監査に残す探し方の文字列 1 つの上限（文字数）。
+const locatorMaxRunes = 200
+
+// locatorArgs は find_ui_element・wait_for の探し方を監査の引数にする。空の項目は入れない。文字列はトークンの形を伏せて切り詰める。
+func locatorArgs(w domain.WindowLocator, e *domain.ElementLocator) map[string]any {
+	args := map[string]any{}
+	put := func(key, v string) {
+		if v == "" {
+			return
+		}
+		v, _ = cutAtRunes(auditRedactString(v), locatorMaxRunes)
+		args[key] = v
+	}
+	put("window_id", w.WindowID)
+	put("title", w.Title)
+	put("process_name", w.ProcessName)
+	if e != nil {
+		put("name", e.Name)
+		put("automation_id", e.AutomationID)
+		put("control_type", e.ControlType)
+	}
+	if w.Match != "" {
+		args["match"] = string(w.Match)
+	} else if e != nil && e.Match != "" {
+		args["match"] = string(e.Match)
+	}
+	return args
 }
 
 // recordedTextMaxRunes は audit.record_text が true のとき detail_json に入れる本文の上限（文字数）。
@@ -463,7 +578,7 @@ func keyPressArgs(k domain.KeyCombo) map[string]any {
 }
 
 // addRecordedText は、設定 audit.record_text（既定 false）が true のとき、type の本文とクリップボードの内容（clipboard_read の結果を含む）
-// と、key の表示できる 1 文字（keyPressArgs が伏せたもの）を args["text"] に足す（FR-AU03、FR-S07）。トークン（prm_…）・Bearer の形の文字列は、本文の中にあっても先に伏せる（トークンはどの設定でも記録しない。NFR-S13）。
+// と、key の表示できる 1 文字（keyPressArgs が伏せたもの）を args["text"] に足す（FR-AU03、FR-S07）。ui_action の set_range_value の数は、同じ設定のときだけ args["number"] に足す（text ではなく数のまま）。トークン（prm_…）・Bearer の形の文字列は、本文の中にあっても先に伏せる（トークンはどの設定でも記録しない。NFR-S13）。
 // 伏せたあとの文字列が recordedTextMaxRunes を超えるときは切り詰めて args["text_truncated"] = true を付ける（text_len は元の長さ）。
 // 設定が読めない・真偽値でないときは記録しない側に倒す。
 func (c *control) addRecordedText(ctx context.Context, op domain.Op, res Result, args map[string]any) {
@@ -473,6 +588,19 @@ func (c *control) addRecordedText(ctx context.Context, op domain.Op, res Result,
 		text = o.Text
 	case domain.ClipboardWrite:
 		text = o.Text
+	case domain.UIAction:
+		// set_range_value の数。set_value の本文と同じく、audit.record_text が true のときだけ残す（既定は残さない）。パスワード欄と、要素を特定できなかったときは残さない。
+		if o.Kind == domain.UIActionSetRangeValue && o.Number != nil && res.Acted != nil && !res.Acted.Password {
+			if on, err := loadBool(ctx, c.settings, settingAuditRecordText, false); err == nil && on {
+				args["number"] = *o.Number
+			}
+			return
+		}
+		// set_value の本文。パスワード欄と、要素を特定できなかったとき（res.Acted が nil）は残さない。
+		if o.Kind != domain.UIActionSetValue || o.Value == nil || res.Acted == nil || res.Acted.Password {
+			return
+		}
+		text = *o.Value
 	case domain.ClipboardRead:
 		text = res.Text
 	case domain.KeyPress:

@@ -159,6 +159,20 @@ func (a *ctlAudit) Record(_ context.Context, e repository.AuditEntry) {
 	a.entries = append(a.entries, e)
 }
 
+// All は Record と RecordSync の両方の行を返す（所有者の設定変更は同期、システム側の操作は非同期で書く。#182）。
+func (a *ctlAudit) All() []repository.AuditEntry {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append(append([]repository.AuditEntry(nil), a.sync...), a.entries...)
+}
+
+// reset は記録（Record・RecordSync の両方）を空にする。
+func (a *ctlAudit) reset() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.entries, a.sync = nil, nil
+}
+
 func (a *ctlAudit) Entries() []repository.AuditEntry {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -214,6 +228,16 @@ func (s *ctlSettings) Set(_ context.Context, key string, value json.RawMessage) 
 	return nil
 }
 
+func (s *ctlSettings) Delete(_ context.Context, key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.setErr != nil && s.okSets <= 0 {
+		return s.setErr
+	}
+	delete(s.values, key)
+	return nil
+}
+
 func (s *ctlSettings) All(context.Context) (map[string]json.RawMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -257,6 +281,7 @@ type ctlEnv struct {
 	power     *platformtest.FakePower
 	leases    LeaseManager
 	control   Control
+	hostPause *HostInputPauser // 既定は有効・5 秒。実入力（NoteHostInput）がなければ何も止めない
 	slept     []time.Duration
 	// onSleep は Sleep のたびに（slept に足したあとで）呼ばれる。待ちの間のウィンドウの出現などを再現する。
 	// sleepErr が非 nil なら、Sleep はそれを返す（待ちの中断）。
@@ -314,10 +339,16 @@ func newCtlEnv(t *testing.T) *ctlEnv {
 		t.Fatal(err)
 	}
 	kill.BindLeases(e.leases)
+	e.hostPause, err = NewHostInputPauser(HostInputPauserConfig{
+		Clock: e.clock, Audit: e.audit, Policy: HostInputPolicy{Enabled: true, Idle: 5 * time.Second},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	e.control, err = NewControl(ControlConfig{
 		Capturer: e.capturer, Input: e.input, Windows: e.windows, Clipboard: e.clipboard, UI: e.ui,
 		Launcher: e.launcher, Apps: e.apps,
-		Leases: e.leases, Kill: kill, Settings: e.settings, Audit: e.audit, Clock: e.clock,
+		Leases: e.leases, Kill: kill, HostPause: e.hostPause, Settings: e.settings, Audit: e.audit, Clock: e.clock,
 		Sleep: func(_ context.Context, d time.Duration) error {
 			e.slept = append(e.slept, d)
 			if e.onSleep != nil {

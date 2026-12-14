@@ -116,11 +116,19 @@ func RunWindowManagerContract(t *testing.T, newWindows func(t *testing.T) platfo
 		}
 	})
 
+	t.Run("Close rejects an unknown or malformed ID", func(t *testing.T) {
+		wm := newWindows(t)
+		for _, id := range []string{"", "no-such-window", "-1", "0"} {
+			requireCode(t, wm.Close(ctx, id), domain.ErrWindowNotFound, "Close("+id+")")
+		}
+	})
+
 	t.Run("canceled context", func(t *testing.T) {
 		wm := newWindows(t)
 		_, err := wm.List(canceledCtx())
 		requireCanceled(t, err, "List")
 		requireCanceled(t, wm.Focus(canceledCtx(), "1"), "Focus")
+		requireCanceled(t, wm.Close(canceledCtx(), "1"), "Close")
 	})
 }
 

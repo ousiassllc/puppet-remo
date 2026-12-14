@@ -8,7 +8,7 @@ package layout
 import "github.com/a-h/templ"
 import templruntime "github.com/a-h/templ/runtime"
 
-// favicon はタブ・ウィンドウのアイコン（素材の favicon.ico。16・32・48px）。/static/brand/favicon.ico は dist に同梱する（static/scripts/copy-brand.mjs）。
+// favicon はタブ・ウィンドウのアイコン（素材の favicon.ico。16・32・48px の 3 サイズ）。/static/brand/favicon.ico は dist に同梱する（static/scripts/copy-brand.mjs）。
 // /static を読み込めない RemoteNotice（未登録のデバイスは /static も 403）には付けない。
 func favicon() templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {

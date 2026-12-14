@@ -26,11 +26,12 @@ templ GUI(title string, c view.Chrome) {
 			<script type="module" src="/static/js/app.js"></script>
 		</head>
 		<body
-			class="min-h-screen bg-bone text-ink antialiased"
+			class="min-h-screen bg-page text-ink antialiased"
 			hx-ext="response-targets"
 			hx-headers={ templ.JSONString(map[string]string{"X-Puppet-Remo": "1"}) }
 		>
-			<div class="flex min-h-screen flex-col md:flex-row">
+			@pageGlow()
+			<div class="relative flex min-h-screen flex-col md:flex-row">
 				@organisms.NavScrim()
 				@organisms.Sidebar(c)
 				<div class="flex min-w-0 flex-1 flex-col" data-nav-background>
@@ -73,14 +74,17 @@ templ Dialog(title string) {
 			<script type="module" src="/static/js/app.js"></script>
 		</head>
 		<body
-			class="min-h-screen bg-bone p-4 text-ink antialiased"
+			class="min-h-screen bg-page p-4 text-ink antialiased"
 			hx-ext="response-targets"
 			hx-headers={ templ.JSONString(map[string]string{"X-Puppet-Remo": "1"}) }
 		>
-			@organisms.AlertRoot("pb-4")
-			<main id="approval-root">
-				{ children... }
-			</main>
+			@pageGlow()
+			<div class="relative">
+				@organisms.AlertRoot("pb-4")
+				<main id="approval-root">
+					{ children... }
+				</main>
+			</div>
 			@organisms.ToastRoot()
 		</body>
 	</html>

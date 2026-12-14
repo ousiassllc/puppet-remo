@@ -21,4 +21,9 @@ type WindowManager interface {
 	Foreground() (domain.FocusInfo, error)
 	// Focus は id のウィンドウを前面にする。存在しなければ ErrWindowNotFound（ID の形式不正を含む）。
 	Focus(ctx context.Context, id string) error
+	// Close は id のトップレベルウィンドウに「閉じてください」（WM_CLOSE 相当）を投函する（#310 R2）。プロセスの強制終了ではなく、
+	// アプリが保存の確認などで拒否・遅延できる穏やかな要求で、投函したら返る（返った時点でウィンドウが閉じているとは限らない）。
+	// 前面にしない・カーソルもフォーカスも動かさない。存在しない・トップレベルでない・形式不正は ErrWindowNotFound、
+	// こちらが昇格しておらず相手が昇格している（UIPI で投函できない）なら ErrInputBlocked。
+	Close(ctx context.Context, id string) error
 }

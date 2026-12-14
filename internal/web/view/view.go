@@ -233,13 +233,22 @@ type ConfirmModal struct {
 	Message    string
 	ConfirmURL string
 	Method     string // delete | put | post
-	Vals       string // put のとき hx-vals に渡す JSON（空なら付けない）
+	Vals       string // hx-vals に渡す JSON（空なら付けない）
 	Target     string // 結果を差し込む先の CSS セレクタ
 	Swap       string
 	Label      string // 確定ボタンの文言
 	// Destructive は取り返しのつかない操作（削除・失効・剥奪・中断）か。true なら確定ボタンは危険（--danger）、false なら主（O7）。
-	// 既定は主（false）。破壊的な操作だけ true にする。
 	Destructive bool
+	// Checkbox があれば本文の下にチェックボックスを出し、確定のボタンが値を一緒に送る（解除の「別のアカウントでサインインする」など）。
+	Checkbox *ConfirmCheckbox
+	// NoCancel なら「キャンセル」のボタンを出さない（確認の「わかりました」など。右上の × では閉じられる）。
+	NoCancel bool
+}
+
+// ConfirmCheckbox は確認モーダルのチェックボックス（既定は未選択）。送る名前は Name（チェックしたときだけ値 on）。
+type ConfirmCheckbox struct {
+	Name  string
+	Label string
 }
 
 // SettingsValues は設定フォームの入力値（検証エラー時は入力されたままの文字列）。
@@ -250,14 +259,24 @@ type SettingsValues struct {
 	LeaseIdleSec     string
 	ViewerQuality    string
 	ViewerFPS        string
+	// ホストの実入力による一時停止（#270。FR-M30）。待ち時間は秒。
+	HostInputPause        bool
+	HostInputPauseIdleSec string
 	// 監査ログ（FR-S07）。保持期間は日、容量の上限はバイト（単位は未決のため、保存値のまま表示する）。
 	AuditThumbnails     bool
 	AuditRecordText     bool
 	AuditRetentionDays  string
 	AuditThumbsMaxBytes string
-	UpdateApplyMode     string // confirm | auto_idle（FR-S09）
-	UpdateChannel       string // stable | nightly（FR-S09）
-	Autostart           bool
+	// ファイル転送（#264。FR-S24）。置き場所は空なら既定の場所。上限はバイト。
+	FileTransferRoot          string
+	FileTransferMaxFileBytes  string
+	FileTransferMaxTotalBytes string
+	// コマンド実行（#265。FR-S25）。許可リストのファイルは空なら既定の場所。
+	CommandEnabled       bool
+	CommandAllowlistPath string
+	UpdateApplyMode      string // confirm | auto_idle（FR-S09）
+	UpdateChannel        string // stable | nightly（FR-S09）
+	Autostart            bool
 }
 
 // SettingsField は設定の項目別のエラー。
@@ -268,11 +287,18 @@ type SettingsErrors struct {
 	LeaseIdleSec     string
 	ViewerQuality    string
 	ViewerFPS        string
-	// 監査ログ・更新の項目別のエラー（チェックボックスは検証エラーにならない）。
-	AuditRetentionDays  string
-	AuditThumbsMaxBytes string
-	UpdateApplyMode     string
-	UpdateChannel       string
+	// ホストの実入力による一時停止・監査ログ・更新の項目別のエラー（チェックボックスは検証エラーにならない）。
+	HostInputPauseIdleSec string
+	AuditRetentionDays    string
+	AuditThumbsMaxBytes   string
+	// ファイル転送（#264）の項目別のエラー。
+	FileTransferRoot          string
+	FileTransferMaxFileBytes  string
+	FileTransferMaxTotalBytes string
+	// コマンド実行（#265）の項目別のエラー。
+	CommandAllowlistPath string
+	UpdateApplyMode      string
+	UpdateChannel        string
 }
 
 // SettingsForm は設定フォーム。
@@ -364,7 +390,7 @@ type Apps struct {
 	Denied  DeniedSection
 }
 
-// LaunchModePanel は起動の方式（launch.mode）の表示と切り替え。方式の切り替えはホスト GUI だけにある（NFR-S20）。
+// LaunchModePanel は起動の方式（launch.mode）の表示と切り替え。方式の切り替えはホスト GUI だけにある（NFR-S24）。
 // Denylist が false なら ホワイトリスト方式（既定）。切り替えの操作は、ブラックリストへは確認モーダル、ホワイトリストへは直接。
 type LaunchModePanel struct {
 	Denylist bool

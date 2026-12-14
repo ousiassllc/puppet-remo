@@ -347,7 +347,10 @@ func TestThumbStoreSweepOrphansRemovesSymlinksWithoutFollowing(t *testing.T) {
 	if err := os.Symlink(outsideDir, filepath.Join(dir, "dirlink")); err != nil {
 		t.Skipf("symlinks are not available: %v", err)
 	}
-	clock.Advance(30 * 24 * time.Hour) // 実時刻で作ったリンクの更新時刻より後にする
+	// リンクの更新時刻は実時刻（os.Chtimes はリンクの先を変えてしまうので、リンク自体には付けられない）。
+	// 偽の時計は 2026-10-30 始まりなので、固定の幅だけ進めると実時刻がその日を過ぎたあとは猶予の内に見える。
+	// 実時刻から数えて、リンクの更新時刻より猶予を超えて後にする。
+	clock.Advance(time.Since(clock.Now()) + 2*orphanGrace)
 	if err := s.SweepOrphans(ctx, func(rel string) bool { return rel == "a.jpg" }); err != nil {
 		t.Fatalf("SweepOrphans: %v", err)
 	}
