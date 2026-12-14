@@ -13,12 +13,15 @@ import (
 // 新しい手書きのチップを足したくなったら、Badge の tone で足りないかを先に見て、本当に別部品ならここに理由つきで足す。
 func TestChipsAndPillsAreDrawnByBadge(t *testing.T) {
 	allowed := map[string]string{
-		"atoms/badge.templ":       "Badge 本体",
-		"atoms/button.templ":      "ボタン本体（ピル）",
-		"atoms/toast.templ":       "トースト（ink 地の通知。ピルだが状態のラベルではない）",
-		"organisms/app_log.templ": "ログの絞り込みチップ（押せるリンク。ラベルではなく操作の部品）",
-		"organisms/chrome.templ":  "サイドバーの承認待ちの件数（accent 地の数字だけの丸。ナビ項目の添え物）",
-		"organisms/tasks.templ":   "サムネイル画像の角（ラベルではない）",
+		"atoms/badge.templ":        "Badge 本体",
+		"atoms/button.templ":       "ボタン本体（ピル）",
+		"atoms/toast.templ":        "トースト（ink 地の通知。ピルだが状態のラベルではない）",
+		"organisms/app_log.templ":  "ログの絞り込みチップ（押せるリンク。ラベルではなく操作の部品）",
+		"organisms/chrome.templ":   "サイドバーの承認待ちの件数（accent 地の数字だけの丸）・ナビ項目・ハンバーガー（ピル。#295）",
+		"atoms/alert.templ":        "アラートの閉じるボタン（アイコンボタン。ピル。#295）",
+		"atoms/secret_input.templ": "秘密の入力欄の表示切り替え（アイコンボタン。ピル。#295）",
+		"molecules/modal.templ":    "モーダルの × ボタン（アイコンボタン。ピル。#295）",
+		"organisms/tasks.templ":    "サムネイル画像の角（ラベルではない）",
 	}
 	shape := regexp.MustCompile(`\brounded-(?:sm|full)\b`)
 	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {

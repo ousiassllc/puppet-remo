@@ -81,7 +81,7 @@ func TestChatGPTCardStates(t *testing.T) {
 			[]string{`data-chatgpt-state="signing_in"`, `data-chatgpt="signing-in"`, "中止", `hx-post="/agent/chatgpt/signin/cancel"`, "サインイン中"},
 			[]string{"Continue with ChatGPT", demoEmail}},
 		{"connected", service.ChatGPTStatus{State: service.PlanConnected, AccountEmail: demoEmail}, true,
-			[]string{`data-chatgpt-state="connected"`, demoEmail, `data-chatgpt="using"`, "ChatGPT のプランを使用中", "使用量を管理", `hx-post="/agent/chatgpt/open-usage"`,
+			[]string{`data-chatgpt-state="connected"`, demoEmail, `<p class="text-sm text-ink" data-chatgpt="using">`, "ChatGPT のプランを使用中", "使用量を管理", `hx-post="/agent/chatgpt/open-usage"`,
 				"モデルを変更", `hx-get="/agent/chatgpt/models"`, `data-plan-model="gpt-6.1-terra"`, `hx-get="/agent/chatgpt/signout/confirm"`, "解除"},
 			[]string{"Continue with ChatGPT", "API キーに切り替える", `data-chatgpt="usage-limited"`}},
 		{"reauth required", service.ChatGPTStatus{State: service.PlanReauthRequired}, false,

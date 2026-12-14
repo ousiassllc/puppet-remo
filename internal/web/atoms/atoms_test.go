@@ -96,10 +96,9 @@ func TestAlertTonesIconsAndDismiss(t *testing.T) {
 	}
 	out := webtest.Render(t, atoms.Alert(atoms.AlertProps{Tone: atoms.AlertDanger, Heading: "h", Message: "m", Dismissible: true}))
 	has(t, out, `data-clear="#alert-root"`, `aria-label="閉じる"`, "data-ripple")
-	// 閉じるボタンはゴースト（アイコン）ボタン: 32px の正方形・--r-md・ホバーで --bone 地（--surface-sel の上で --accent-soft は差が出ない。丸にしない）。
-	has(t, out, "size-8", "hover:bg-bone")
-	hasNot(t, out, "rounded-full")
-	hasNot(t, out, "data-error-code")
+	// 閉じるボタンはゴースト（アイコン）ボタン: 32px の正方形・ピル（--r-full。#295）・ホバーで --bone 地（--surface-sel の上で --accent-soft は差が出ない）。
+	has(t, out, "size-8", "hover:bg-bone", "rounded-full")
+	hasNot(t, out, "rounded-md", "data-error-code")
 	// 雛形（app.ts が複製する）は role を持たない（ページに常に置くので、常時のエラーに見えないようにする）。
 	tmpl := webtest.Render(t, atoms.Alert(atoms.AlertProps{Tone: atoms.AlertDanger, Heading: "h", Template: true}))
 	hasNot(t, tmpl, `role="alert"`)
@@ -175,21 +174,20 @@ func TestButtonVariantsAndSizes(t *testing.T) {
 	hasNot(t, small, "h-10")
 }
 
-// フォームの入力: 高さ 40・--r-md・1px の --border・--surface 地・影なし・本文と同じ sm 14。不正なときは --danger の枠。
+// フォームの入力: 高さ 40・--r-md・1px の --border・--surface 地・影なし・本文と同じ sm 14（640px 未満だけ 16。iOS の自動拡大を防ぐ。T3・#294）。不正なときは --danger の枠。
 func TestFieldsFollowTheFormSpec(t *testing.T) {
 	ok := webtest.Render(t, atoms.Input(atoms.InputProps{ID: "i", Name: "n"}))
-	has(t, ok, "h-10", "rounded-md", "border-border", "bg-surface", "text-sm")
-	hasNot(t, ok, "text-base")
+	has(t, ok, "h-10", "rounded-md", "border-border", "bg-surface", "text-sm", "max-sm:text-base")
 	hasNot(t, ok, "shadow", "border-danger")
 	bad := webtest.Render(t, atoms.Input(atoms.InputProps{ID: "i", Name: "n", Invalid: true}))
 	has(t, bad, "border-danger", `aria-invalid`)
 	area := webtest.Render(t, atoms.Textarea(atoms.TextareaProps{ID: "t", Name: "t"}))
-	has(t, area, "py-2", "rounded-md")
+	has(t, area, "py-2", "rounded-md", "text-sm", "max-sm:text-base")
 	hasNot(t, area, "h-10")
 	// 無効（disabled）の見た目は opacity .5（O7）。入力・複数行・選択・秘密の入力が同じ指定を共有する。
 	sel := webtest.Render(t, atoms.Select("s", "s", []atoms.SelectOption{{Value: "a", Label: "A"}}))
 	for _, out := range []string{ok, area, sel} {
-		has(t, out, "disabled:opacity-50", "disabled:cursor-not-allowed")
+		has(t, out, "disabled:opacity-50", "disabled:cursor-not-allowed", "max-sm:text-base")
 	}
 }
 
