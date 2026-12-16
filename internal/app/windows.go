@@ -47,4 +47,11 @@ type Windows interface {
 	ShowOverlay(monitors []domain.Monitor, label string)
 	// HideOverlay は出しているオーバーレイをすべて閉じる。出していなければ何もしない。
 	HideOverlay()
+	// ShowMarks はライブ操作の印（丸・矢印・短い文字。FR-LV04）を、今出している印を置き換えて出す。marks は物理座標（仮想デスクトップ）で、
+	// いずれのモニターの内側にもない印は出さない（配置は overlay_marks_layout.go）。窓の性質は ShowOverlay と同じ
+	// （クリックスルー・フォーカスを奪わない・最前面・キャプチャ除外。キャプチャ除外を設定できなければ印を出さない）。
+	// monitors・marks が空なら今の印を消すだけ。失敗してもタスクは止めない（実装がログに残す）。
+	ShowMarks(monitors []domain.Monitor, marks []domain.ScreenMark)
+	// HideMarks は出している印をすべて閉じる。出していなければ何もしない。
+	HideMarks()
 }

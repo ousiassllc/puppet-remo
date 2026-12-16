@@ -272,3 +272,33 @@ func TestControlAgentActionsKeepTheLeaseAlive(t *testing.T) {
 		t.Fatalf("the idle lease should have expired, got %v", err)
 	}
 }
+
+// #313: ホスト所有のエージェントのタスク（ライブ操作）は、クライアントなし・承認なしでリースを取得できる。
+// 同じ構成で、クライアントのタスク（HostOwned なし）は承認が要り、ClientID の無いものは取得できない（今までどおり）。
+func TestLeaseHostOwnedAgentNeedsNoClientOrApproval(t *testing.T) {
+	le := newLeaseApprovalEnv(t, domain.ApprovalAlways)
+	hostTask := domain.Actor{Kind: domain.ActorAgent, Label: "ホスト", SessionID: "task-h", HostOwned: true}
+	l, err := le.leases.Acquire(context.Background(), hostTask)
+	if err != nil {
+		t.Fatalf("Acquire(host-owned) = %v, want ok without approval", err)
+	}
+	if l.Holder.Kind != domain.ActorAgent || !l.Holder.SameSession(hostTask) {
+		t.Fatalf("lease = %+v", l)
+	}
+	if got := le.approval.Pending(); len(got) != 0 {
+		t.Errorf("pending approvals = %+v, want none", got)
+	}
+	if err := le.leases.Check(hostTask); err != nil {
+		t.Errorf("Check(holder) = %v", err)
+	}
+	// 他の保持者は取得できない（排他はそのまま）。
+	if _, err := le.leases.Acquire(context.Background(), domain.Actor{Kind: domain.ActorAgent, ClientID: "client-a", SessionID: "task-2"}); !errors.Is(err, domain.ErrLeaseHeldByOther) {
+		t.Errorf("Acquire(other) = %v, want ErrLeaseHeldByOther", err)
+	}
+	le.leases.Release(hostTask)
+
+	// HostOwned でなければ ClientID が要る（fail closed は変わらない）。
+	if _, err := le.leases.Acquire(context.Background(), domain.Actor{Kind: domain.ActorAgent, SessionID: "task-x"}); !errors.Is(err, ErrDeviceNotRegistered) {
+		t.Errorf("Acquire(no client) = %v, want ErrDeviceNotRegistered", err)
+	}
+}

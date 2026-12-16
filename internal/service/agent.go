@@ -16,7 +16,8 @@ import (
 )
 
 // このファイルはホスト内蔵エージェント（Agent。docs/components/overview.md §5.6、FR-G01〜G15・G24、FR-L08）の窓口と
-// タスクの寿命（Start・Get・Cancel・CancelAll・Close）。ループは agent_run.go、高速パスは fastpath.go。
+// タスクの寿命（Start・Get・Cancel・CancelAll・Close）。ループは agent_run.go、高速パスは fastpath.go、
+// ライブ操作（LiveAgent。#313）は agent_live.go。
 //
 // 実行状態（ループ・履歴）はメモリだけに持つ（NFR-A08）。タスクの記録（agent_tasks）はステップごとに更新し、終了状態は
 // 1 回だけ書く。再起動で残った行の回収は Maintenance.AbortActiveTasks が行う。
@@ -47,6 +48,10 @@ const (
 	// agentBatchYieldedAuditEvent は、1 回の応答の途中で対象グループ（メニュー・ダイアログ）が変わり、残りのアクションを実行せず
 	// 新しい画像から計画し直したこと（#158。失敗ではない）。detail は step・executed・not_executed・reason・added・removed の数だけ。
 	agentBatchYieldedAuditEvent = "agent.batch_yielded"
+	// agentAnnotateAuditEvent・agentConfirmAuditEvent はライブ操作（#313）の印（annotate）とオーナーへの確認（confirm_with_owner）。
+	// detail は印の数・結果だけ（印の文字・確認の文面は残さない）。
+	agentAnnotateAuditEvent = "agent.annotate"
+	agentConfirmAuditEvent  = "agent.confirm"
 )
 
 // AgentClients は Agent が依頼元クライアントの agent_enabled を読む窓口（repository.Clients が満たす）。
@@ -67,7 +72,8 @@ type AgentServiceConfig struct {
 	Control  Control
 	Leases   LeaseManager
 	Kill     KillSwitchState
-	// Approval は OpenAI の安全チェック（FR-G08）の承認。Control の Judge の承認と同じものを渡す。nil なら安全チェックは常に拒否（fail-closed）。
+	// Approval は OpenAI の安全チェック（FR-G08）・ライブ操作の confirm_with_owner（#313）の承認。Control の Judge の承認と同じものを渡す。
+	// nil なら安全チェック・確認は常に拒否（fail-closed）。
 	Approval Approval
 	// Model は接続方式 openai_api_key のモデル（ネイティブの computer ツール）。
 	Model openai.Model
@@ -82,6 +88,8 @@ type AgentServiceConfig struct {
 	// Fast は高速パス（FR-G16）。nil なら常に OpenAI のみで実行する。
 	Fast  *FastPath
 	Audit AuditRecorder // nil なら記録しない
+	// Marks はライブ操作（#313）の印の描画先（オーバーレイ）。nil なら印は出さない（annotate の関数は動き、成功を返す）。
+	Marks MarkSink
 	// Bus は OpenAI の HTTP 401（キー無効）を GUI のトーストで知らせる先。nil なら通知しない。
 	Bus *Bus
 	// Disabler は OpenAI の HTTP 401 でエージェントを無効にする窓口（enabled = false・consent_at を消す。NFR-S16・FR-G14）。
@@ -98,6 +106,8 @@ type AgentServiceConfig struct {
 	// 上限（task.MaxDurationSec）の長さのタイマーを 1 つ起動し、満了したらタスクを中断して limit_reached にする。
 	// モデルの呼び出し・ホストの承認の待ち（安全チェック・Judge）の最中でも、上限の時刻で打ち切るためのもの。
 	AfterFunc AfterFunc
+	// Sleep は guide（ライブ操作）の wait の待ち。nil なら ctx のキャンセルで終わるタイマー。テストが差し替える。
+	Sleep func(ctx context.Context, d time.Duration) error
 }
 
 // AgentService は Agent の実装。同時に動くタスクは 1 つだけ（リースが保証し、プロセス内でも 1 つに絞る）。
@@ -108,9 +118,14 @@ type AgentService struct {
 	mu     sync.Mutex
 	run    *run // 実行中（受付済みを含む）のタスク。無ければ nil
 	closed bool
+	// lastLive は直近に終わったライブ操作の見え方（次のライブ操作の開始まで残す。メモリだけ。agent_live.go）。
+	lastLive *finishedLive
 }
 
-var _ Agent = (*AgentService)(nil)
+var (
+	_ Agent     = (*AgentService)(nil)
+	_ LiveAgent = (*AgentService)(nil)
+)
 
 // NewAgent は AgentService を作る。goroutine は起動しない（リースの剥奪の監視は Watch、タスクの goroutine は Start が起動する）。
 func NewAgent(cfg AgentServiceConfig) (*AgentService, error) {
@@ -128,6 +143,9 @@ func NewAgent(cfg AgentServiceConfig) (*AgentService, error) {
 	if cfg.AfterFunc == nil {
 		cfg.AfterFunc = timeAfterFunc
 	}
+	if cfg.Sleep == nil {
+		cfg.Sleep = sleepContext
+	}
 	log := cfg.Logger
 	if log == nil {
 		log = slog.Default()
@@ -142,10 +160,17 @@ func NewAgent(cfg AgentServiceConfig) (*AgentService, error) {
 // 実行中のタスク。いずれもタスクの行を作らない。条件の検査と行の作成の間に他者が取得した場合は、行を作ったあとの取得の失敗として
 // タスクを failed（lease_held_by_other）にする。登録（reserve）のあとに条件をもう一度検査し、その間の設定変更も取りこぼさない。
 func (a *AgentService) Start(ctx context.Context, by domain.Actor, in StartInput) (domain.Task, error) {
+	return a.start(ctx, by, in, "")
+}
+
+// start は Start と StartLive（agent_live.go）の本体。live が空でなければライブ操作（#313）で、by が host なら host 所有（HostOwned）。
+// ライブ操作は window_id によるスコープを使わない（in.WindowID は呼び出し側が空にする）。
+func (a *AgentService) start(ctx context.Context, by domain.Actor, in StartInput, live domain.LiveMode) (domain.Task, error) {
 	if err := validateStartInput(in); err != nil {
 		return domain.Task{}, err
 	}
-	cfg, err := a.checkConditions(ctx, by)
+	hostOwned := live != "" && by.Kind == domain.ActorHost
+	cfg, err := a.checkConditions(ctx, by, hostOwned)
 	if err != nil {
 		return domain.Task{}, err
 	}
@@ -168,6 +193,14 @@ func (a *AgentService) Start(ctx context.Context, by domain.Actor, in StartInput
 			Model: cfg.modelFor(), Connection: cfg.Connection, MaxSteps: maxSteps, MaxDurationSec: maxDur, CreatedAt: a.cfg.Clock.Now(),
 		},
 	}
+	if live != "" {
+		r.live = newLiveRun(id, live, in.Prompt)
+		r.actor.HostOwned = hostOwned
+		if hostOwned {
+			r.actor.ClientID = ""
+			r.task.ClientID = ""
+		}
+	}
 	if target != nil {
 		r.scope = newAgentScope(domain.RefOf(*target))
 		r.task.TargetWindowID, r.task.TargetProcess, r.task.TargetPID = target.ID, target.Process, target.PID
@@ -180,7 +213,7 @@ func (a *AgentService) Start(ctx context.Context, by domain.Actor, in StartInput
 	// 条件の検査（checkConditions）と登録の間に、エージェントの無効化・agent_enabled の取り消し・クライアントの削除・キルスイッチが
 	// 入ると、CancelAll・CancelClient はまだ登録されていない run を見つけられない。登録できたあとにもう一度検査して、
 	// 満たさなければリースを作らずに断る（タスクの行も作らない）。
-	again, err := a.checkConditions(ctx, by)
+	again, err := a.checkConditions(ctx, by, hostOwned)
 	if err == nil && again.Connection != cfg.Connection {
 		err = domain.ErrAgentDisabled.WithMsg("the connection was changed while the task was being accepted")
 	}
@@ -196,7 +229,13 @@ func (a *AgentService) Start(ctx context.Context, by domain.Actor, in StartInput
 	}
 	a.record(ctx, a.taskStartEntry(r))
 	a.log.Info("agent task accepted", "task_id", id, "client_id", by.ClientID, "connection", string(cfg.Connection), "model", r.task.Model,
-		"max_steps", maxSteps, "max_duration_sec", maxDur, "prompt_len", utf8.RuneCountInString(in.Prompt))
+		"max_steps", maxSteps, "max_duration_sec", maxDur, "prompt_len", utf8.RuneCountInString(in.Prompt), "live", string(live), "host_owned", hostOwned)
+	if live != "" {
+		r.syncLive()
+		a.mu.Lock()
+		a.lastLive = nil // 前のライブ操作の見え方は、次のライブ操作が始まったところで消す
+		a.mu.Unlock()
+	}
 	accepted := r.task // goroutine が r.task を更新する前の写しを返す
 	go r.execute()
 	return accepted, nil
@@ -256,14 +295,17 @@ func validateStartInput(in StartInput) error {
 // タスクの開始時の設定を返す。接続方式が使える状態とは、openai_api_key では OpenAI キーの登録、プランの 2 経路ではモデルと PlanGate が
 // あり Ready なこと（プランの経路では OpenAI キーは要らない）。条件を満たさなければ ErrAgentDisabled（接続方式が理由のときは
 // detail.reason）、キルスイッチ中は ErrKillSwitchActive。
-func (a *AgentService) checkConditions(ctx context.Context, by domain.Actor) (AgentConfig, error) {
+//
+// hostOwned（ホスト GUI からのライブ操作。#313）は依頼元のクライアントを持たず、クライアントの agent_enabled を見ない
+// （ホスト所有者がその場にいることが根拠）。それ以外の条件（有効・同意・接続方式・キルスイッチ）は同じ。
+func (a *AgentService) checkConditions(ctx context.Context, by domain.Actor, hostOwned bool) (AgentConfig, error) {
 	a.mu.Lock()
 	closed := a.closed
 	a.mu.Unlock()
 	if closed {
 		return AgentConfig{}, domain.ErrAgentDisabled.WithMsg("the app is shutting down")
 	}
-	if by.ClientID == "" {
+	if by.ClientID == "" && !hostOwned {
 		return AgentConfig{}, domain.ErrAgentDisabled
 	}
 	cfg, err := a.cfg.Settings.Config(ctx)
@@ -276,14 +318,16 @@ func (a *AgentService) checkConditions(ctx context.Context, by domain.Actor) (Ag
 	if err := a.checkConnection(ctx, cfg.Connection); err != nil {
 		return AgentConfig{}, err
 	}
-	client, err := a.cfg.Clients.Get(ctx, by.ClientID)
-	switch {
-	case errors.Is(err, repository.ErrNotFound):
-		return AgentConfig{}, domain.ErrAgentDisabled
-	case err != nil:
-		return AgentConfig{}, fmt.Errorf("read the client: %w", err)
-	case !client.AgentEnabled:
-		return AgentConfig{}, domain.ErrAgentDisabled
+	if !hostOwned {
+		client, err := a.cfg.Clients.Get(ctx, by.ClientID)
+		switch {
+		case errors.Is(err, repository.ErrNotFound):
+			return AgentConfig{}, domain.ErrAgentDisabled
+		case err != nil:
+			return AgentConfig{}, fmt.Errorf("read the client: %w", err)
+		case !client.AgentEnabled:
+			return AgentConfig{}, domain.ErrAgentDisabled
+		}
 	}
 	if a.cfg.Kill.Active() {
 		return AgentConfig{}, domain.ErrKillSwitchActive
@@ -494,6 +538,7 @@ func (a *AgentService) CancelAll(reason string) {
 	a.mu.Unlock()
 	if r != nil {
 		r.cancel(cancelCause{reason: reason})
+		r.clearMarks() // 印はループの終了を待たずに消す（キルスイッチ。終了処理でも消す）
 	}
 }
 
@@ -502,7 +547,7 @@ func (a *AgentService) CancelClient(clientID, reason string) {
 	a.mu.Lock()
 	r := a.run
 	a.mu.Unlock()
-	if r != nil && r.actor.ClientID == clientID {
+	if r != nil && clientID != "" && r.actor.ClientID == clientID {
 		r.cancel(cancelCause{reason: reason})
 	}
 }

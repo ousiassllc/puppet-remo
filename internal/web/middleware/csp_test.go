@@ -95,3 +95,56 @@ func TestCSPCoversRemoteChainRejections(t *testing.T) {
 		t.Errorf("problem response: CSP = %q", got)
 	}
 }
+
+func TestPermissionsPolicyValuesMatchSpec(t *testing.T) {
+	if PermissionsPolicyGUI != "microphone=(self)" {
+		t.Errorf("PermissionsPolicyGUI = %q", PermissionsPolicyGUI)
+	}
+	if PermissionsPolicyRemote != "microphone=(), camera=(), geolocation=()" {
+		t.Errorf("PermissionsPolicyRemote = %q", PermissionsPolicyRemote)
+	}
+}
+
+// Permissions-Policy は CSP と同じく、どの応答（エラー・本文なし・リダイレクトを含む）にも付く。
+func TestPermissionsPolicySetsHeaderOnEveryResponse(t *testing.T) {
+	handlers := map[string]http.HandlerFunc{
+		"html":       func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("<p>x</p>")) },
+		"not found":  http.NotFound,
+		"no body":    func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) },
+		"redirected": func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/x", http.StatusFound) },
+		"error":      func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "boom", http.StatusInternalServerError) },
+	}
+	for _, value := range []string{PermissionsPolicyGUI, PermissionsPolicyRemote} {
+		for name, h := range handlers {
+			t.Run(name, func(t *testing.T) {
+				w := httptest.NewRecorder()
+				PermissionsPolicy(value)(h).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+				if got := w.Header().Get("Permissions-Policy"); got != value {
+					t.Errorf("Permissions-Policy = %q, want %q", got, value)
+				}
+			})
+		}
+	}
+}
+
+// リモートの連鎖の拒否（Host の検査・キルスイッチの 503）にもヘッダーが付く（最外に置く）。
+func TestPermissionsPolicyCoversRemoteChainRejections(t *testing.T) {
+	k := newKit()
+	k.handler = PermissionsPolicy(PermissionsPolicyRemote)(k.handler)
+
+	w := k.do(http.MethodGet, "/viewer", func(r *http.Request) { r.Host = "evil.example:8765" })
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("host check: status %d", w.Code)
+	}
+	if got := w.Header().Get("Permissions-Policy"); got != PermissionsPolicyRemote {
+		t.Errorf("host check rejection: Permissions-Policy = %q", got)
+	}
+	k.kill.active = true
+	w = k.do(http.MethodGet, "/live", nil)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("kill switch: status %d", w.Code)
+	}
+	if got := w.Header().Get("Permissions-Policy"); got != PermissionsPolicyRemote {
+		t.Errorf("kill switch rejection: Permissions-Policy = %q", got)
+	}
+}

@@ -79,12 +79,12 @@ func errorAlert(code, message string) atoms.AlertProps {
 // fail はアクションルートの失敗を、data-error-code 付きのインラインアラートのフラグメントとして同じステータスで返す。
 // メインの領域は現状維持で、HX-Retarget / HX-Reswap で #alert-root の中身を置き換える（response-targets は
 // HX-Retarget 付きの非 200 応答を差し込む）。想定外のエラー（5xx）はログに残す。
-func (h *Handler) fail(c *gin.Context, err error) {
+func (h *Handler) fail(c *gin.Context, err error, extra ...templ.Component) {
 	f := classify(err)
 	if f.status >= 500 {
 		h.log.Error("gui action failed", "method", c.Request.Method, "path", c.Request.URL.Path, "error", err)
 	}
-	h.failMessage(c, f.status, f.code, f.message)
+	h.failMessage(c, f.status, f.code, f.message, extra...)
 }
 
 // failMessage は message を指定して fail と同じ形で返す。確認モーダルの確定（GET 以外）が失敗したとき、アラートが暗幕の背面に

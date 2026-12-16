@@ -46,6 +46,7 @@ export const host = {
   identify: (as: "registered" | "unregistered") => request("POST", `/identity?as=${as}`),
   pendingRequests: () => request<PendingRequest[]>("GET", "/requests"),
   allow: () => request<{ client_id: string }>("POST", "/requests/allow"),
+  lease: () => request<{ held: boolean; kind?: string }>("GET", "/lease"),
   revokeLease: () => request("POST", "/lease/revoke"),
   triggerKillSwitch: () => request("POST", "/killswitch"),
   releaseKillSwitch: () => request("POST", "/killswitch/release"),
@@ -60,6 +61,52 @@ export const host = {
     unprintable: (window: "main" | "menu" | "dialog", on: boolean) => request("POST", `/desktop/unprintable?window=${window}&on=${on ? 1 : 0}`),
     closeTarget: () => request("POST", "/desktop/close-target"),
   },
+};
+
+export interface LiveModelState {
+  steps: number;
+  blocked: boolean;
+  owner_notes: string[];
+}
+
+export interface LiveMark {
+  kind: string;
+  // 物理座標（偽のモニターは縮小しないので、スクリーンショットの座標と同じ）。
+  x: number;
+  y: number;
+  text: string;
+  to_x?: number;
+  to_y?: number;
+}
+
+export interface LiveMarks {
+  shown: boolean;
+  marks: LiveMark[];
+  calls: number;
+}
+
+export interface RealtimeState {
+  connections: number;
+  appends: number;
+  audio_bytes: number;
+  bearer: boolean;
+  session_updated: boolean;
+}
+
+// ライブ操作（#313）の偽物: 台本つきの OpenAI の Model と偽の Realtime（どちらもテスト専用サーバーの中。実際の OpenAI へは何も送らない）。
+export const live = {
+  // act: 印 → クリック → 入力 → 最終回答。confirm: 最初にオーナーの承認を求める（取り返しのつかない操作の前）。block: 印のあと、release か取り消しまでモデルが応えない（口を挟む・止めるテスト用）。
+  script: (name: "act" | "block" | "confirm") => request("POST", `/live/script?name=${name}`),
+  release: () => request("POST", "/live/release"),
+  model: () => request<LiveModelState>("GET", "/live/model"),
+  marks: () => request<LiveMarks>("GET", "/live/marks"),
+  setTranscript: (text: string) => request("POST", `/live/realtime?text=${encodeURIComponent(text)}`),
+  realtime: () => request<RealtimeState>("GET", "/live/realtime"),
+  // ホストの承認ダイアログ（承認待ちの要求）と、先頭の許可・拒否。
+  approvals: () => request<{ id: string; kind: string; actor: string; detail: string }[]>("GET", "/live/approvals"),
+  resolveApproval: (allow: boolean) => request("POST", `/live/approvals/resolve?allow=${allow ? 1 : 0}`),
+  // 聞いている発話を確定させる（偽の Realtime が completed を返す）。途中の文字が画面に出ている間を、テストが決めるため。
+  finishUtterance: () => request("POST", "/live/realtime/finish"),
 };
 
 export interface CspViolation {

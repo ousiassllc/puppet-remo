@@ -9,6 +9,7 @@ import (
 	"github.com/ousiassllc/puppet-remo/internal/domain"
 	"github.com/ousiassllc/puppet-remo/internal/service"
 	"github.com/ousiassllc/puppet-remo/internal/web/handler/remote"
+	"github.com/ousiassllc/puppet-remo/internal/web/webtest"
 )
 
 // Fakes は Web UI の依存先の偽実装一式。設定してから Deps で使う。
@@ -19,6 +20,7 @@ type Fakes struct {
 	Settings *Settings
 	Tasks    *Tasks
 	Windows  *Windows
+	Live     *webtest.LiveAgent
 	Clock    *Clock
 }
 
@@ -38,13 +40,14 @@ func New() *Fakes {
 		Settings: &Settings{Values: service.HostSettings{ViewerDefaultQuality: 70, ViewerDefaultFPS: 10}},
 		Tasks:    &Tasks{},
 		Windows:  &Windows{},
+		Live:     &webtest.LiveAgent{},
 		Clock:    &Clock{T: Now},
 	}
 }
 
 // Deps は Handler の依存先。
 func (f *Fakes) Deps() remote.Deps {
-	return remote.Deps{Sessions: f.Sessions, Leases: f.Leases, Control: f.Control, Settings: f.Settings, Tasks: f.Tasks, Windows: f.Windows, Clock: f.Clock}
+	return remote.Deps{Sessions: f.Sessions, Leases: f.Leases, Control: f.Control, Settings: f.Settings, Tasks: f.Tasks, Windows: f.Windows, Live: f.Live, Clock: f.Clock}
 }
 
 // Windows はウィンドウ選択の一覧の偽物。

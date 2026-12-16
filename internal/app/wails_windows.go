@@ -48,6 +48,8 @@ type WailsHost struct {
 	main atomic.Pointer[application.WebviewWindow]
 	// overlay は操作中オーバーレイ（#69）のウィンドウ。出し入れは Windows.ShowOverlay・HideOverlay（wails_overlay_windows.go）。
 	overlay wailsOverlay
+	// marks はライブ操作の印（FR-LV04）の状態。オーバーレイと同じスレッドに窓を作る。出し入れは Windows.ShowMarks・HideMarks（wails_overlay_marks_windows.go）。
+	marks wailsMarks
 }
 
 // NewWailsHost は Wails のアプリを作る。すでに別のインスタンスが動いていれば、そのインスタンスのウィンドウを

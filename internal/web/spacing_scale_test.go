@@ -109,8 +109,8 @@ func TestPageTitleIsTwentyTwoSemibold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pageH1 != 16 {
-		t.Errorf("found %d page-title h1s, want 16 (clients, audit and tasks have a list and a detail page)", pageH1)
+	if pageH1 != 17 {
+		t.Errorf("found %d page-title h1s, want 17 (clients, audit and tasks have a list and a detail page; the live page body is shared by the host GUI and the remote page)", pageH1)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/ousiassllc/puppet-remo/internal/domain"
 	"github.com/ousiassllc/puppet-remo/internal/service"
 	"github.com/ousiassllc/puppet-remo/internal/web/handler/gui"
+	"github.com/ousiassllc/puppet-remo/internal/web/webtest"
 )
 
 // FixedClock は進めない時計。
@@ -50,6 +51,11 @@ type Fakes struct {
 	ChatGPT       *ChatGPT
 	Codex         *Codex
 	Tasks         *Tasks
+
+	// ライブ操作（#313）。LiveVoice は声を使える状態（同意の日時・キー登録は LiveVoiceSettings・LiveVoice の StatusV で表す）から始める。
+	Live              *webtest.LiveAgent
+	LiveVoice         *LiveVoice
+	LiveVoiceSettings *LiveVoiceSettings
 }
 
 // New は空の状態の Fakes を返す。時計は 2026-10-30 12:00 UTC。
@@ -70,6 +76,7 @@ func New() *Fakes {
 		Apps:       &Apps{},
 		Audit:      &Audit{},
 		Tasks:      &Tasks{clock: clock},
+		Live:       &webtest.LiveAgent{}, LiveVoice: NewLiveVoice(), LiveVoiceSettings: &LiveVoiceSettings{clock: clock},
 		Updates: &Updates{Current: service.UpdateStatus{
 			CurrentVersion: "0.1.0", Channel: domain.ChannelStable, ApplyMode: service.UpdateApplyConfirm, Updatable: true, KeyConfigured: true,
 		}},
@@ -87,6 +94,7 @@ func (f *Fakes) Deps() gui.Deps {
 	return gui.Deps{
 		Status: f.Status, Sessions: f.Sessions, Leases: f.Leases, KillSwitch: f.KillSwitch, Admin: f.Admin, Approval: f.Approval,
 		Settings: f.Settings, Apps: f.Apps, Logs: f.Logs, Audit: f.Audit, Updates: f.Updates, AgentSettings: f.AgentSettings, ChatGPT: f.ChatGPT, Codex: f.Codex, Tasks: f.Tasks, Events: f.Bus, Clock: f.Clock, Location: time.UTC,
+		Live: f.Live, LiveVoice: f.LiveVoice, LiveVoiceSettings: f.LiveVoiceSettings,
 	}
 }
 

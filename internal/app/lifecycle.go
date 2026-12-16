@@ -194,6 +194,10 @@ func (a *App) Shutdown(ctx context.Context) error {
 		errs = append(errs, fmt.Errorf("stop background tasks: %w", err))
 	}
 	a.updater.Close()
+	// 声の入力のセッション（OpenAI Realtime への接続）を閉じる（タスクの中断より先に、新しい発話でタスクが始まらないようにする。#313）。
+	if err := a.live.Close(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("close the voice sessions: %w", err))
+	}
 	// 実行中のエージェントのタスクを中断し、終了状態の保存・押下中の入力の解放・リースの解放が済むのを待つ（受付を止めたあと。docs §9）。
 	if err := a.agent.Close(ctx); err != nil {
 		errs = append(errs, fmt.Errorf("cancel the agent task: %w", err))

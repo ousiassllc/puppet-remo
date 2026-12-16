@@ -10,7 +10,7 @@
 graph TD
     app["app<br/>(Wails・トレイ・オーバーレイ・ホットキー)"]
     router["router / web / mcp / ws<br/>(プロトコル入口)"]
-    svc["service<br/>(Authz・Lease・Approval・Control・AppRegistry・Agent・Judge・Streamer・Audit・KillSwitch・Updater・Bus)"]
+    svc["service<br/>(Authz・Lease・Approval・Control・AppRegistry・Agent・LiveVoice・Judge・Streamer・Audit・KillSwitch・Updater・Bus)"]
     repo["repository<br/>(SQLite・ThumbStore)"]
     plat["platform<br/>(interface + windows)"]
     tn["tailnet"]
@@ -679,7 +679,8 @@ func New(key func(ctx context.Context) (string, error), cfg Config) Chooser
 | `Control` | なし（ステートレス。検査の順序を定義する） | なし | — |
 | `Judge` | なし（設定のスナップショットは都度読む） | なし | — |
 | `AppRegistry` | なし（ステートレス。許可リストの正は `repository.LaunchableApps`、拒否リストの正は `repository.LaunchDenylist`、起動の方式の正は `settings` の `launch.mode`） | なし | — |
-| `Agent` | 実行中タスクの `*run`（高々 1 つ。ステップ数・`History`・高速パスのカウンタを含む） | タスクごとに 1 本（ループ。高速パスもこの goroutine で動く） | `sync.Mutex`（`run` の参照の差し替え）。`run` の内部状態は goroutine 1 本だけが触る |
+| `Agent` | 実行中タスクの `*run`（高々 1 つ。ステップ数・`History`・高速パスのカウンタを含む。ライブ操作〔#313〕のタスクは、方式・追加の指示の受信箱〔`inbox`〕・届けた指示の一覧・印の数も持つ） | タスクごとに 1 本（ループ。高速パスもこの goroutine で動く） | `sync.Mutex`（`run` の参照の差し替え）。`run` の内部状態は goroutine 1 本だけが触る |
+| `LiveVoiceService`（#313） | 声の入力のセッション（高々 1 つ。ID・方式・`VoiceSnapshot`〔`seq`・`state`・`partial`・`heard[]`・`task_id`・`error`〕・最後に音声が届いた時刻・最初に始めたタスクの ID）と、閉じたセッションの最後の様子（60 秒）。音声・文字起こしはメモリだけ | セッションごとに 1 本（OpenAI の Realtime からのイベントを受けて `Agent.StartLive` / `Steer` を呼ぶ）。無音の 5 分タイマー 1 本。`Append` は呼び出し側の goroutine で Realtime の WebSocket へ書く | `sync.Mutex`（セッション表）。同意の変更は別の `sync.Mutex` で直列化 |
 | `FastPath` | なし（`Agent` の内部部品。タスクごとの状態は `run` が持つ） | なし（`run` の goroutine で同期的に動く） | 不要（候補表は不変の値） |
 | `Streamer` | 閲覧者の一覧、(モニター, 品質, FPS) ごとのプロファイルとエンコード結果 | モニターごとにキャプチャ受信 1 本 + エンコード、閲覧者ごとに送信 1 本 | `sync.RWMutex` |
 | `KillSwitch` | 発動状態（永続化済みのものをキャッシュ） | なし | `sync.Mutex` |
@@ -1082,6 +1083,63 @@ stateDiagram-v2
 
 **引き継ぎ**: `FastPath.Run` が返した `Handoff` を `run` が `handoff_reason` として保存し、`openai.NewHistory` に指示・要約・新しいスクリーンショットを渡す。以後は OpenAI のループだけが動く。完了の宣言は、`Model.Step` が `computer_call` を返さなかったとき（確認用のスクリーンショット 1 枚を見たうえで）だけ。
 
+### 5.6.2 ライブ操作（LiveAgent・LiveVoice・MarkSink。#313。FR-LV01〜LV12）
+
+内蔵エージェントのタスクに、方式（`act` / `guide`）・追加の指示（ステア）・停止・印・取り返しのつかない操作の確認・声の入力を足す。値・型は `internal/service/live_types.go`・`internal/domain/live.go`。タスクの実行（上限・リース・Judge・InputGuard・キルスイッチ・監査）は §5.6 と共通で、ここは差分だけ。
+
+```go
+// domain（internal/domain/live.go）
+type LiveMode string // "act" | "guide"
+type Mark struct { Kind MarkKind /* circle|arrow|text */; At Point; To *Point; Text string } // Text は 40 文字まで。arrow は To 必須、text は Text 必須
+type Annotate struct{ Marks []Mark } // 最大 8 個。今の印をすべて置き換える（空なら消す）。Control.Do は通さない（タスクのループが直接扱う）
+type Confirm struct{ Summary string } // 1〜200 文字。Control.Do は通さない（承認ダイアログ）
+type ScreenMark struct { Kind MarkKind; At Point; To *Point; Text string } // 物理座標（仮想デスクトップ）。オーバーレイが受け取る
+func IsStopPhrase(s string) bool // 停止の言葉（正規化後の完全一致）
+// Actor.HostOwned: ホスト GUI で指示したエージェントのタスク。ClientID は空。Kind が agent のときだけ意味を持つ
+
+// service（internal/service/live_types.go）
+type LiveAgent interface { // AgentService が満たす
+    StartLive(ctx context.Context, by domain.Actor, in LiveStartInput) (domain.Task, error) // LiveStartInput{Mode, Prompt}
+    Steer(ctx context.Context, by domain.Actor, taskID, text string) (SteerResult, error)   // delivered | stopped
+    Stop(ctx context.Context, by domain.Actor, taskID string) error
+    Live(ctx context.Context, by domain.Actor) (LiveSnapshot, bool)
+}
+type MarkSink interface { // app の overlayController が満たす（物理座標）
+    ShowMarks(taskID string, marks []domain.ScreenMark) // 今の印をすべて置き換える（空なら消す）
+    ClearMarks(taskID string)                           // タスクの終了・キルスイッチ
+}
+type LiveVoice interface { // LiveVoiceService が満たす。ホスト GUI のルーターだけが持つ（リモートには置かない）
+    Status(ctx context.Context) (VoiceStatus, error)
+    Start(ctx context.Context, mode domain.LiveMode) (id string, err error)
+    Append(ctx context.Context, id string, pcm16 []byte) error // 16 bit PCM・24 kHz・モノラル・LE。1 回 1 MiB まで
+    Poll(ctx context.Context, id string) (VoiceSnapshot, error)
+    Stop(ctx context.Context, id string) error // 実行中のタスクは止めない
+}
+type LiveVoiceSettings interface { // ホスト GUI だけ
+    VoiceConsent(ctx context.Context) (*time.Time, error)
+    SetVoiceConsent(ctx context.Context, granted bool) error // live.voice.consent_at。監査 live.voice_consent
+}
+// openai（internal/openai）
+//   RealtimeTranscriber（realtime.go）: Open → セッション（Append・Events・Close）。wss://api.openai.com/v1/realtime?intent=transcription、
+//   gpt-4o-transcribe・ja・server VAD。API キーは Open のたびに SecretStore から取り（保持しない）、音声・文字・キーをエラー・ログに出さない
+//   StepInput.Live、LiveTools(mode)、AnnotateTool、ConfirmTool（desktop.go）
+```
+
+**所有する状態と goroutine**
+
+- **タスクの受信箱（inbox）**: `run`（タスクの goroutine が所有）が持つ。`Steer` は別の goroutine（HTTP のハンドラ・`LiveVoiceService` の goroutine）から受信箱へ「Owner:」の注記を足すだけ（`sync.Mutex` の短い臨界区間）。タスクの goroutine が、(1) モデルの次の呼び出しの**前**に受信箱を空にして履歴へ足し、(2) モデルの応答が返ってきたとき、呼び出しの開始後に受信箱へ入っていれば応答を捨てて呼び直し、(3) 1 回の応答の関数呼び出しを実行する各件の直前に受信箱を見て、入っていれば残りを実行せず `not_executed`（`owner_spoke`）を返す。停止の言葉は受信箱に入れず、その場でタスクのコンテキストを取り消す（理由 `live_stop`。以後の操作は起きない）
+- **`LiveVoiceService` のセッション goroutine**: セッションごとに 1 本。Realtime のイベント（`partial` の更新・確定した発話・エラー・切断）を順に受け、(a) セッションで最初に `partial` が 6 文字以上になった時点で `Agent.StartLive(HostActor, mode, partial)`（`task_id` をスナップショットへ）、(b) 確定した発話を `Agent.Steer`、(c) 切断・エラーで閉じる。`Append`（HTTP のハンドラの goroutine）は Realtime の WebSocket へ書くだけ。セッションは同時に 1 つ。5 分間音声が届かない・`Stop`・キルスイッチ（`KillSwitch` から閉じる）・声の同意の取り消しで閉じる。閉じたセッションの最後の様子は 60 秒だけ `Poll` で返す
+- **ホスト所有のタスク**: `StartLive` を `HostActor`（`Actor{Kind: host}`）で呼ぶと、タスクの主体は `HostOwned` の `agent` になる（クライアント行・`agent_enabled`・リース承認は要らない）。条件は `agent.enabled`・同意・接続方式が使える状態・キルスイッチなし（FR-LV02）。クライアントの主体（`Kind: web`・`ClientID`）は `run_task` と同じ条件。実行枠は `run_task` と共有（高々 1 つ）
+- **`guide`**: リースを取得せず、`Control.Do` を呼ばず、モデルへ `screenshot`・`wait`・`annotate` だけを渡す（`LiveTools`）。入力の関数の要求が万一来ても実行前に拒否する
+- **`annotate`**: タスクのループが `domain.Annotate` を検査（最大 8 個・40 文字）し、座標を `Monitor.ScaledToPhysical`（FR-M16。直近のスクリーンショットの縮尺・原点）で物理座標にして `MarkSink.ShowMarks` へ。画面の外の座標は印を出さず `{"ok":false,"error":"invalid_coordinates"}` をモデルへ返す。描画の失敗はタスクを止めず運用ログへ。タスクの終了・キルスイッチで `ClearMarks`。監査 `agent.annotate`（`{ count }`）
+- **`confirm_with_owner`**: `Approval` に `ApprovalKindJudgeAction` の要求を出し（60 秒）、許可だけが `{"ok":true}`。拒否・タイムアウトはタスクの終了（`approval_denied` / `approval_timeout`）。監査 `agent.confirm`
+
+**境界・禁止**
+
+- `LiveVoice`・`LiveVoiceSettings` は GUI ルーターのハンドラにだけ渡す（`router/gui` の依存。リモートルーターの依存には含めない。FR-LV08・NFR-S24）。`LiveAgent` は両ルーターに渡す（リモートは `Kind: web`・`ClientID` の主体で呼ぶ）
+- 音声・文字起こし・OpenAI API キーは、ログ・監査・エラー・`VoiceSnapshot.Error`（理由コードだけ）に出さない（NFR-PR06・NFR-S13）
+- `app` の `Windows` は `ShowMarks(monitors, marks)` / `HideMarks()` を持ち、`overlayController`（`MarkSink`）が呼ぶ。印のウィンドウは操作中オーバーレイとは別（§7）
+
 ### 5.7 Streamer
 
 ```go
@@ -1148,7 +1206,7 @@ type KillSwitch interface {
 }
 ```
 
-`Trigger` は同期で次の順に実行する: (1) `settings` に永続化 → (2) `LeaseManager.ReleaseAll` → (3) `Agent.CancelAll` → (4) リモートルーターに受付停止を設定（以後 503）→ (5) 全 MCP・WebSocket セッションを閉じる（閉じコード 4503）→ (6) `Bus` に `killswitch` を出し、`app` がオーバーレイを消す → (7) `Audit` に記録。(1) が先頭なのは、途中で落ちても再起動後に停止状態を維持するため（NFR-S07）。
+`Trigger` は同期で次の順に実行する: (1) `settings` に永続化 → (2) `LeaseManager.ReleaseAll` → (3) `Agent.CancelAll`（ライブ操作のタスクも中断し、印を消す）→ `LiveVoice` のセッションを閉じる → (4) リモートルーターに受付停止を設定（以後 503）→ (5) 全 MCP・WebSocket セッションを閉じる（閉じコード 4503）→ (6) `Bus` に `killswitch` を出し、`app` がオーバーレイを消す → (7) `Audit` に記録。(1) が先頭なのは、途中で落ちても再起動後に停止状態を維持するため（NFR-S07）。
 
 ### 5.9 Authz
 
@@ -1197,6 +1255,8 @@ type Windows interface { // ウィンドウの生成・破棄（Wails v3 のラ�
     OpenApproval(id string) Window // 承認ダイアログ。60 秒または解決で閉じる
     ShowOverlay(monitors []domain.Monitor, label string) // 操作中オーバーレイを全モニターに出す（出していれば更新）。失敗してもリースは妨げない
     HideOverlay()                                        // 出しているオーバーレイをすべて閉じる。出していなければ何もしない
+    ShowMarks(monitors []domain.Monitor, marks []domain.ScreenMark) // ライブ操作の印（丸・矢印・文字。物理座標）を、操作中オーバーレイとは別のウィンドウで出す（今の印をすべて置き換える。空なら消す。モニターのどれの内側にもない印は出さない。#313）。描画の失敗はタスクを妨げない
+    HideMarks()                                          // 出している印をすべて閉じる
 }
 type Window interface{ Close() } // 閉じる操作。すでに閉じていれば何もしない
 ```
@@ -1204,6 +1264,7 @@ type Window interface{ Close() } // 閉じる操作。すでに閉じていれ�
 - **メイン**: ホスト GUI（GUI ルーターを `AssetOptions.Handler` に渡す）。閉じてもトレイに残る。多重起動は Wails の単一インスタンスで 1 つに制限（FR-H01）
 - **承認ダイアログ**: `Bus` の `approval` を購読して開く。`ContentProtectionEnabled`（キャプチャ除外）を必ず有効にする。`approval-closed`（許可・拒否・失効・取り下げ）とシャットダウンで閉じる。同時に開くのは 1 つ。重なった要求（`kind` は `lease`・`safety_check`・`judge_action` のどれでも同じ。複数クライアントの取得や、エージェントの承認が重なりうる）は到着順（`Approval.Pending` の順）に待たせ、今の要求が終わったら（`approval-closed`）、まだ承認待ちの次の要求のダイアログを開く。各要求の 60 秒はその要求自身の到着時刻から数える（`ExpiresAt`）ので、待たされている間に失効した要求のダイアログは開かない。許可も拒否もせずウィンドウを閉じた場合は、承認待ちが続き、60 秒の失効で拒否になる（ダイアログは開き直さない。待たされている次の要求も、この要求が終わるまで開かない。§13.6）
 - **オーバーレイ**（FR-H07。#69）: リースが `held` の間、**全モニター**に、1 モニターにつき縁の細い枠 4 本（上・下・左・右。重ならない。太さは 4 DIP を DPI で拡大）と上端中央の札 1 枚を、Win32 のネイティブウィンドウで出す（`wails_overlay_windows.go`。真ん中のウィンドウは作らないので画面の中身は覆わない。WebView2 の全面ウィンドウは、実機で透明が効かず全モニターが真っ白になったため使わない。#86）。各ウィンドウは最前面・クリック透過（`WS_EX_TRANSPARENT` + `WS_EX_LAYERED`。`WM_NCHITTEST` は `HTTRANSPARENT`）・タスクバー非表示（`WS_EX_TOOLWINDOW`）・フォーカスを奪わない（`WS_EX_NOACTIVATE`・`SW_SHOWNOACTIVATE`・`MA_NOACTIVATE`）・キャプチャ除外（`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`。設定できなければ出さない）で、タイトルは付けない。メッセージループは専用の OS スレッドで回す。配置は `domain.Monitor` の**物理座標**で計算する（`overlay_layout.go`。OS に依存せずテストする。DPI の異なるモニターが混在してもずれない）。札の文言は「操作中: <クライアント名>（種別）」（改行で 2 行まで、各行 80 文字で切り詰め。長いときは札の幅の上限＝モニター幅の 60% で `…`）。`app` の `overlayController`（`overlay.go`）が `Bus` の `lease` を購読し、`LeaseManager.Holder` の今の状態を真実の源にして出し入れする: `held` → 表示（保持者が変われば隠さずに label を更新）、解放・アイドル解放・強制剥奪・キルスイッチ・切断・`pending_approval` → 消去、`Shutdown` でも消去。モニター一覧が取れない・0 台のときはログに残してオーバーレイを出さないだけで、リースは妨げない。出している間のモニター構成の変化（抜き差し・解像度・DPI）は追わず、次に出すとき（`ShowOverlay`。構成が違えばウィンドウを作り直す）に反映する。`agent` のときの指示の要約の併記は M4（`agent` の保持者種別と同時）
+- **印のオーバーレイ**（#313。FR-LV04）: ライブ操作の `annotate` の印を、**印 1 つにつき 1 枚**の透明なネイティブウィンドウ（Win32。印のあるモニターの範囲に収まる矩形。丸・矢印〔矢の先の三角〕・短い文字。配置の計算は OS 非依存の純粋な関数）で出す。最前面・クリック透過（`WS_EX_TRANSPARENT` + `WS_EX_LAYERED`）・タスクバー非表示・フォーカスを奪わない（`WS_EX_NOACTIVATE`）・`WDA_EXCLUDEFROMCAPTURE`（キャプチャ除外を設定できなければ印を出さない）。操作中オーバーレイ（枠と札）とは別のウィンドウで、互いの表示・消去に影響しない。`overlayController` が `MarkSink`（`ShowMarks` / `ClearMarks`）を満たす。印の持ち主はタスクで、`ClearMarks(taskID)` はその持ち主の印だけを消し、キルスイッチ・シャットダウンは持ち主を問わず消す。**リースの有無では消さない**（`guide` はリースを取らないため）。モニター一覧を取れなければ前の印を残さず出さない。`own_window` の対象外（クリック透過の自プロセスのウィンドウ）。実機での描画・クリック透過・キャプチャ除外は未確認（FR-LV12）
 - **トレイ**: キルスイッチ、ダッシュボードを開く、終了。`connection-requests` の件数で通知
 - **ホットキー**: `Hotkey.Register(killswitch.hotkey, killSwitch.Trigger)`。設定変更時は登録し直す
 - 自ウィンドウはすべて `platform.WindowManager` の `Own` 判定の対象（プロセス ID の一致）。ただしクリック透過のオーバーレイ（`Own` かつ `WS_EX_TRANSPARENT` かつ `WS_EX_LAYERED` = `WindowInfo.Overlay`）だけは `InputGuard` が拒否せず（入力は下のウィンドウへ通るため）、`At` は Overlay を飛ばして下の実ウィンドウを返す。ホスト GUI・承認ダイアログなどそのほかの自ウィンドウは、オーバーレイの下にあっても `own_window` で拒否する（NFR-S06。§5.4）
@@ -1215,10 +1276,11 @@ type Window interface{ Close() } // 閉じる操作。すでに閉じていれ�
 | Templ（atoms / molecules / organisms / pages / layout） | SSR | 画面の大半。状態駆動レンダリング（リース状態に応じたボタンのみ描画。キルスイッチ中は操作系を描画しない） |
 | HTMX | 拡張 | 部分更新。リモートもホスト GUI も `response-targets` のみ。ホスト GUI の更新は `GET /poll`（OOB） |
 | `<remo-screen-viewer>`（Lit） | Web Component | `canvas` への描画（`createImageBitmap`）、WebSocket の受信・再接続、マウス・キーの捕捉と送信、座標のスケーリング（表示サイズ → ストリームの物理座標）、ホイールのノッチへの換算（`deltaMode` が PIXEL なら `delta ÷ 100`、LINE なら `÷ 3`、PAGE なら `× 10`。`dy > 0` が下）。属性: `ws-url`、`readonly`、`monitor`、`quality`、`fps`。イベント: `remo:lease-changed`、`remo:error` |
+| `<remo-live-voice>`（Lit。ホスト GUI だけ。#313） | Web Component | ライブ操作の声のカード。マイク（`getUserMedia`）・AudioWorklet・16 bit PCM・24 kHz への変換・同じオリジンへの音声チャンクの送信（`POST /live/voice/:id/audio`）・`GET /live/voice/:id` のポーリング・`DELETE`（フロントエンド設計 §6.5）。OpenAI とは直接通信しない |
 | `lib/ws.ts` | ユーティリティ | 自動再接続（指数バックオフ）、サブプロトコル `puppet-remo.v1`、メッセージの型 |
 | `lib/logger.ts` | ユーティリティ | レベル付きのコンソールロガー（`lib/api.ts` は v1 では作らない。JSON API を叩く画面がないため） |
 
-HTMX は Lit のアイランドを swap しない。ツールバー（モニター・品質・FPS・クリップボード・リース）は Lit の外に Templ で描画する。
+HTMX は Lit のアイランドを swap しない（`<remo-live-voice>` も同じ）。ツールバー（モニター・品質・FPS・クリップボード・リース）は Lit の外に Templ で描画する。
 
 ## 9. 起動と終了の順序
 
@@ -1261,6 +1323,7 @@ CI は GitHub のランナー（`ubuntu-latest`）で動き、**対話デスク�
 | `openai.Model` / `History` | `computer_call` の連鎖、`pending_safety_checks`、未知アクション、タイムアウト、401、上限（ステップ・時間）、中断（偽の Model）。`History`: すべての要求が `store: false` で `previous_response_id` を持たないこと、出力アイテムが原文のまま返ること、直近 N 枚だけ画像が残り古いものはプレースホルダになること（表駆動） | 実 API での `computer` ツールのループ（小さなタスクで 1 回。費用が発生する）。ステートレス継続の要求形式（`include`、プレースホルダの受理） |
 | `ChatGPTAuth`・ChatGPT 用 `openai.Model` / `History`（#49） | **モックのみ**（実際の OpenAI・ChatGPT を呼ばない。NFR-O06）: `httptest` の認可・トークン・失効・`/v1/models`・`/v1/responses`（SSE）、偽の `BrowserOpener`・`SecretStore`・時計・`Listen`（`ChatGPTAuthConfig`）。コールバック（`state` 不一致で待ち続ける・`access_denied`・ポリシー拒否の `error`・`client_id` 欠落・タイムアウト・「中止」・ポート `1455` が使えないときの `1457`・空きポート）、ID トークンの検証（署名・`iss`・`aud`・`exp`・`nonce`・`sub` の不一致）、`scope` に `chatgpt.tokens.use.direct` が無い場合、更新（残り 5 分・成功の置き換え・回転・各失敗コード・同時呼び出しの排他・ネットワーク失敗でトークンを消さない）、トークンの分割保存（parts の欠け・見出しの不整合は「トークンなし」。書き込みの順序・余った parts の削除）、401 での更新 1 回、解除（実行中タスクの中断 → 失効の成否 → ローカル削除、`forgetAccount`）、要求に送れない項目・`previous_response_id` が無いこと・`store: false`・`stream: true`、ストリームの途中の `response.failed` で部分的な `function_call` を実行しないこと、**上限のときに API キー経路の `Model` が呼ばれないこと**、トークン・認可コード・`id_token_hint` がログ・エラー・監査・画面に出ないこと | 実際の ChatGPT のサインイン（ブラウザ・同意画面・コールバック）、実 `/v1/responses` での関数ツールの往復、使用量の上限の実挙動（費用・上限に達しうるため、手動で 1 回だけ。手順は実装時に実機スモーク手順へ書く。本書の範囲外） |
 | `CodexAuth`・`internal/codex`（`catalog`・`engine`・`rpc`・`protocol`・`appserver`・`Model`）（#247） | **モックのみ**（実際の Codex・ChatGPT を呼ばない。NFR-O06）: 偽の app-server（`codextest`。標準入出力の JSON-RPC）、偽のアーカイブ・偽の GitHub サーバー（`httptest`）、偽の `BrowserOpener`・時計。エンジンの取得と検証（SHA-256・サイズの不一致・不正なアーカイブ〔パスの走査・複数エントリ〕・版違いの `outdated`・中止）、起動（環境の除去・`CODEX_HOME` の上書き・`codexHome` の不一致で使わない）、`desktop` 以外のサーバー要求の拒否、道具のアイテムを始めたターンの中断（`codex_error`）、`item/tool/call` が `Control.Do` を 1 件ずつ通ること・拒否で中断すること、使用量の上限（`codex_usage_limit`）・認可切れ、異常終了の検知と再起動、サインアウト（`removeEngine`）、プロトコルの型にトークンの項目が無いこと、トークン・認可 URL・メールがログ・エラー・監査に出ないこと | 実際の Codex のエンジンのダウンロード（約 88 MB）・実 app-server・ブラウザのサインイン・`dynamicTools` の受理・`inputImage` の受理・コンソール窓・ジョブオブジェクト（Windows 実機。[非機能要件「Codex 経路: 未確認」](../requirements/non-functional.md)） |
+| `RealtimeTranscriber`・`LiveVoiceService`・ライブ操作の `Agent`・`MarkSink`（#313） | **モックのみ**（実際の OpenAI Realtime・マイク・WebView2 を使わない。NFR-O06）: `RealtimeTranscriber` の偽の実装と、ループバックの偽の WebSocket サーバー（`httptest`）で、接続の URL・モデル・言語・音声の形式、途中の文字・確定した発話・切断・エラーのイベントの扱い、API キー・音声・文字がエラー・ログに出ないこと。`LiveVoiceService`: 6 文字以上で 1 回だけ `StartLive`、確定した発話が `Steer`、使えない理由の優先順（`kill_switch` → `agent_disabled` → `voice_consent_missing` → `openai_key_missing` → `voice_session_in_use`）、同時に 1 セッション、5 分の無音（偽の時計）・`Stop`・同意の取り消し・キルスイッチでの終了、同意の保存と監査の fail-closed。ライブ操作の `Agent`（偽の `Model`・偽の `Control`・偽の `Approval`・偽の `MarkSink`）: `HostOwned` の主体の条件、停止の言葉が完全一致だけで中断すること（`live_stop`）、受信箱の順序・遅れた応答の破棄・バッチの打ち切り（`owner_spoke`）、`guide` が `Control.Do`・リースを使わないこと、`annotate` の検査と座標変換（偽のモニターで `ScaledToPhysical`）・8 個・40 文字・空での消去・終了時の `ClearMarks`、`confirm_with_owner` の許可・拒否・タイムアウト。印のウィンドウ（`app`）は偽の実装で、座標・順序・消去の呼び出しを検証 | 印の描画位置（複数モニター・DPI・負の座標）、クリック透過、`WDA_EXCLUDEFROMCAPTURE`、WebView2 のマイク、実際の Realtime の通信（[実機スモーク](../operations/smoke-windows.md)「ライブ操作」） |
 | `typesafe.Chooser` | `httptest` のサーバーで、要求の形式（`Authorization`、モデル、Choice / Noul の質問、本文 256 KiB 以下）、要求に値・スクリーンショット・キーが入らないこと、5 秒のタイムアウト、再試行しないこと、401 → `ErrUnauthorized`、5xx / 429 / 超過 → `ErrUnavailable`、不正な応答 → `ErrBadResponse`、キーがログに出ないこと | 実 API で 1 回の問い合わせ（キー登録後。小さな費用が発生する）、応答の形式（`confidence`、Noul の確率） |
 | `domain.CandidateTable` | UIA 要素のフィクスチャ（メモ帳・ダイアログ・メニュー・ブラウザを想定した偽の `UISnapshot`）から表を作る表駆動テスト: 役割クラスの対応、無効・画面外・空ラベル・ウィンドウ枠・名前＝値の除外、`excluded_labels`（日本語・英語・大文字小文字）、24 件の上限と `Dropped`、ID の決定性と添字非依存、ID 衝突の除去、`Validate`（未知・空・重複・古い ID・`reobserve` / `abstain`）。プロパティテスト: 表に無い文字列は受理されない | — |
 | `FastPath`（偽の `Chooser`・偽の `UIAutomation`・偽の `Control`） | 引き継ぎの表駆動テスト: 8 種の理由それぞれが想定どおりの入力で発生し、検証の優先順（`invalid_choice` → `goal_maybe_done` → `abstain` → `low_confidence`）、`reobserve` は連続 3 回目で `abstain`、進捗なし 3 回で `no_progress`、`max_steps` で `fast_step_limit`。縮退: タイムアウト・5xx・429 → `chooser_unavailable` で引き継ぎタスクは失敗しない、401 → 設定が `false` に戻り通知、`Control` の拒否 → タスク終了で `handoff_reason` が NULL、キャンセルで HTTP 中断と `ReleaseAll`。1 ステップ 1 アクション、`type` / `key` / `scroll` を実行しないこと、Jev が返した ID 以外（座標・ツール名）を実行しないこと。完了は OpenAI だけが宣言すること。無効・キー無し・同意無しで `Chooser` が呼ばれないこと。監査に入力文字列・要素の値が出ないこと | 実アプリで固定のタスク集合を測定（M4 の受け入れ: 性能の主張を仕様に書かない）、1 ステップの時間（NFR-P09）、`Hash` による進捗の判定 |
@@ -1280,6 +1343,7 @@ CI は GitHub のランナー（`ubuntu-latest`）で動き、**対話デスク�
 | FR-G（内蔵エージェント・高速パス） | `Agent`、`FastPath`、`openai.Model`、`typesafe.Chooser`、`domain.CandidateTable`、`UIAutomation.Snapshot`、`Judge`、`Control`、`Approval`、`SecretStore` |
 | FR-G25〜G30（ChatGPT のプラン経路。#49） | `ChatGPTAuth`・`ChatGPTAuthService`（service）、`openai.NewChatGPT`・`openai.DesktopTools`・`openai.ParseDesktopCall`、`PlanGate`、`platform.BrowserOpener`、コールバック受信口、`Agent`・`AgentService`（関数ツールのループ・`CancelConnection`）、`AgentSettings`（接続方式・`AgentConnectionSettings`）、`Control`、`SecretStore`（分割保存）、`handler/gui`（`/agent` の ChatGPT のカード） |
 | FR-G31〜G40（Codex 経路。#247） | `CodexAuth`・`CodexAuthService`（service）、`internal/codex`（`Model`）・`catalog`・`engine`・`rpc`・`protocol`・`appserver`・`codextest`、`openai.DesktopTools`・`ParseDesktopCall`、`PlanGate`、`platform.BrowserOpener`、`AgentService`、`AgentSettings`、`Control`、`handler/gui`（`/agent` の Codex のカード・`/agent/codex/*`） |
+| FR-LV・FR-W15・FR-H14・FR-S26（ライブ操作。#313） | `Agent`（`LiveAgent`: `StartLive` / `Steer` / `Stop` / `Live`）、`LiveVoiceService`（`LiveVoice` / `LiveVoiceSettings`）、`openai.RealtimeTranscriber`・`openai.LiveTools`、`domain.LiveMode` / `Mark` / `Annotate` / `Confirm` / `IsStopPhrase` / `Actor.HostOwned`、`MarkSink`（`app` の `overlayController`・`Windows.ShowMarks` / `HideMarks`）、`Approval`、`web/handler`（gui・remote の `live.go`）、`web/middleware`（`Permissions-Policy`）、`<remo-live-voice>` |
 | FR-W（Web UI） | `web/handler`、`ws`、`Streamer`、`<remo-screen-viewer>` |
 | FR-H（ホスト GUI） | `app`、`web/handler`（GUI ルーター）、`Bus` |
 | FR-AU（監査） | `Audit`、`Control`、`ThumbStore`、`Maintenance` |
@@ -1288,6 +1352,7 @@ CI は GitHub のランナー（`ubuntu-latest`）で動き、**対話デスク�
 | NFR-S20（アプリ起動の制約） | `domain.ValidateAppInput` / `CheckLaunchTarget` / `ValidateLaunchPath` / `MatchDenied`、`Control.Launch`（検査の順序・方式別の対象の検査）、`platform.AppLauncher`（`lpApplicationName` の明示・シェル非経由・`Resolve` による固定ディスク上の実体のパス）、`router`（GUI ルーターだけに `/apps`。方式の切り替えと拒否リストの書き込みも GUI だけ）、`mcp`（ホワイトリスト方式〔既定〕の入力は `app_id` のみ。`path` はブラックリスト方式のときだけ受け付ける。出力は `AppSummary` と方式のみ） |
 | NFR-S14（API キー） | `SecretStore`、`openai.Model`、`typesafe.Chooser` |
 | NFR-S21〜S23（ChatGPT のサインインの防御・接続方式の固定・Codex 経路の防御） | `ChatGPTAuth`、コールバック受信口、`BrowserOpener`（固定の URL だけ）、`Agent`、`AgentSettings`、`CodexAuthService`、`internal/codex`（`catalog`・`engine`・`appserver`） |
+| NFR-S24・NFR-PR06（ライブ操作の声と `Permissions-Policy`・声の送信・保存しない。#313） | `web/middleware`（`PermissionsPolicy`）、`router`（声のルートは GUI ルーターだけ）、`LiveVoiceService`、`openai.RealtimeTranscriber`、`SecretStore` |
 | NFR-S17 / S18（高速パスの防御・TypeSafe 呼び出し） | `domain.CandidateTable`（ID の検証）、`FastPath`、`Control`、`Judge`、`typesafe.Chooser` |
 
 ## 12. 決定事項と実装時の検証事項
@@ -1323,6 +1388,7 @@ CI は GitHub のランナー（`ubuntu-latest`）で動き、**対話デスク�
 | Wails v3（beta） | 複数ウィンドウ・`IgnoreMouseEvents`・`ContentProtectionEnabled`・トレイ・単一インスタンスは v3.0.0 のソースで確認済み。実機で、オーバーレイのクリック透過とキャプチャ除外の挙動、ホスト GUI の origin（開発時は WebView の URL のポートが開発用ポートになる）、Wails が inline script を差し込まないこと（CSP）、`runtime.js` が同一 origin であること |
 | DXGI のキャプチャ | M2 のスパイクで `go-d3d` の安定性（`ACCESS_LOST`、マルチモニター、DPI）と GDI へのフォールバックを確認する |
 | OpenAI のステートレス継続 | スモークで、`include`（推論の暗号化コンテンツなど）が要るか、出力アイテムを原文のまま返す形式、古い `computer_call_output` の画像をプレースホルダのテキストに置き換えた要求が受理されるか、`detail: "original"` と最初のユーザーメッセージへの画像の添付が受理されるか |
+| ライブ操作（#313） | Windows 実機で、WebView2 のマイク（許可・`Permissions-Policy: microphone=(self)`・AudioWorklet）、Win32 の印の描画・クリック透過・キャプチャ除外（複数モニター・DPI）、実際の OpenAI Realtime のイベントの形・16 bit PCM 24 kHz の受理を確認する（[非機能要件「ライブ操作: 未確認」](../requirements/non-functional.md)）。値（6 文字・5 分・100 ms・300 ms・8 個・40 文字・200 文字）は実測で変えうるが、仕様に速さ・精度の主張は書かない |
 | 高速パス（TypeSafe） | 実 API で、Choice / Noul の応答の形式、`confidence` の意味、1 ステップの時間（NFR-P09 の暫定 2 秒以下）。固定のタスク集合で OpenAI のみの場合と成功率・時間を測定する（M4 の受け入れ。測定前に性能を主張しない） |
 | UI Automation の `Hash` | 進捗の判定に使うハッシュ（トグル・選択状態を含み、テキスト値を含まない）が、実アプリで実際の変化に追従し、揺らぎで偽の進捗を出さないこと |
 | ホイールとクリップボード | 実ブラウザでの `deltaMode` ごとの換算の体感、WebView2 での `navigator.clipboard.writeText`（`*.localhost` を安全なコンテキストとして扱う前提） |
@@ -1627,3 +1693,4 @@ Playwright の E2E（[フロントエンド設計](../architecture/frontend.md) 
 | 1.75 | 2026-11-28 | UI 要素のパターン操作（#268。FR-M31 `ui_action`）: §3 の `UIAutomation` に `Act` を追加（カーソル・フォーカスを動かさず、SendInput に切り替えない。呼べるのは `Control` だけ）。`Control.Do` の `domain.UIAction`（InputGuard は要素のウィンドウを検査。スコープ付きのリースは要素のウィンドウが G のメンバーであること。ホストの実入力による一時停止の対象外） | AI が UI をホストの人の作業を邪魔せずに操作できるようにするため |
 | 1.76 | 2026-11-28 | コマンド実行（#265）: §3 に `platform.CommandRunner`（実装 `platform/localexec`）、§5.4.4 に `service.CommandExec`（検査の順序・許可リストの規則・同時実行の上限・KillSwitch との結線・監査）。`mcp.Config` に `Commands`、`app.Platform` に `Commands` | #265 |
 | 1.77 | 2026-11-28 | UI 要素のパターン操作（#278）: §3 の `UIAutomation.Act` に ScrollItem の ScrollIntoView（`scroll_into_view`）・RangeValue の SetValue（`set_range_value`。範囲外は `ErrInvalidArgument`）を追加。監査は `audit.record_text` のときだけ数を残す | #278 |
+| 1.78 | 2026-12-16 | ライブ操作（#313）: §1 の依存図、§5.1（`LiveVoiceService`・`Agent` の状態）、§5.6.2（`LiveAgent` / `MarkSink` / `LiveVoice` / `LiveVoiceSettings` / `RealtimeTranscriber` の型、受信箱とセッション goroutine の所有者、ホスト所有のタスク、`guide`・`annotate`・`confirm_with_owner`）、§5.8（キルスイッチの手順）、§7（`Windows.ShowMarks` / `HideMarks`・印のオーバーレイ）、§8（`<remo-live-voice>`）、§10（テスト方針。モックのみ）、§11（トレース）、§12.2（実機の確認） | #313 |

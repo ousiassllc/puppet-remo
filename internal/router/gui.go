@@ -27,7 +27,7 @@ const GUIMaxBodyBytes = 1 << 20
 
 // NewGUI はホスト GUI のルーター（プロセス内。ソケットを開かない）を返す。Wails の AssetOptions.Handler に渡す。
 //
-// すべての応答（404・静的ファイルを含む）に csp ミドルウェアが CSP ヘッダーを付ける（NFR-S19）。
+// すべての応答（404・静的ファイルを含む）に csp ミドルウェアが CSP ヘッダーを付け（NFR-S19）、Permissions-Policy: microphone=(self) も付ける（声のカード。FR-LV08）。
 // 動的な応答は Cache-Control: no-store（トークンの平文などをキャッシュさせない）、/static は
 // Cache-Control: no-cache + ETag（static が付ける）。/wails/* は Wails のランタイム用に予約し、登録しない。
 func NewGUI(cfg GUIConfig) (http.Handler, error) {
@@ -50,7 +50,7 @@ func NewGUI(cfg GUIConfig) (http.Handler, error) {
 	cfg.Handler.Register(dynamic)
 	e.NoRoute(noStore, cfg.Handler.NotFound)
 
-	return middleware.CSP()(middleware.LimitBody(GUIMaxBodyBytes)(e)), nil
+	return middleware.CSP()(middleware.PermissionsPolicy(middleware.PermissionsPolicyGUI)(middleware.LimitBody(GUIMaxBodyBytes)(e))), nil
 }
 
 // noStore は動的な応答をキャッシュさせない。

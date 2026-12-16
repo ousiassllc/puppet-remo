@@ -19,4 +19,11 @@ func (h *Handler) Register(r gin.IRoutes) {
 	r.POST("/viewer/clipboard/send", h.SendClipboard)
 	r.POST("/viewer/clipboard/fetch", h.FetchClipboard)
 	r.POST("/viewer/keys/send", h.SendKeys)
+
+	// ライブ操作（#313。文字だけ）。声のルート（/live/voice*）はここに作らない（ホスト GUI のルーターだけ。FR-LV08）
+	r.GET("/live", h.Live)
+	r.GET("/live/panel", h.LivePanel)
+	r.POST("/live/start", h.StartLive)
+	r.POST("/live/say", h.SayLive)
+	r.POST("/live/stop", h.StopLive)
 }

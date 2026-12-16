@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/ousiassllc/puppet-remo/internal/domain"
+	"github.com/ousiassllc/puppet-remo/internal/platform"
 	"github.com/ousiassllc/puppet-remo/internal/platform/localfs"
 	"github.com/ousiassllc/puppet-remo/internal/platform/platformtest"
 	"github.com/ousiassllc/puppet-remo/internal/repository"
@@ -50,6 +51,7 @@ var (
 type E2EAddrs struct {
 	Remote  string // リモートルーター（loopback。ポートは設定 server.port と同じ）
 	Control string // 制御エンドポイント
+	GUI     string // ホスト GUI のルーター（loopback。GUIAddr が空なら空）
 }
 
 // E2EOptions は RunE2E の設定。
@@ -58,6 +60,9 @@ type E2EOptions struct {
 	Port int
 	// ControlAddr は制御エンドポイントの待ち受けアドレス（loopback の IP リテラル:ポート。ポート 0 なら空きポート）。
 	ControlAddr string
+	// GUIAddr はホスト GUI のルーター（Wails の中ではソケットを開かない）を E2E のブラウザへ見せる待ち受けアドレス（loopback の IP リテラル:ポート。
+	// 空なら待ち受けない）。声の画面（#313。マイクは localhost だけで使える）の確認用で、本番にはこの待ち受けは無い。
+	GUIAddr string
 	// Static は /static/* を配信するハンドラ（static.Handler）。
 	Static http.Handler
 	// Logger は nil なら標準エラーへのテキストログ（Info）。
@@ -94,6 +99,11 @@ func RunE2E(ctx context.Context, opts E2EOptions) error {
 	if err := e2eLoopbackAddr(opts.ControlAddr); err != nil {
 		return err
 	}
+	if opts.GUIAddr != "" {
+		if err := e2eLoopbackAddr(opts.GUIAddr); err != nil {
+			return err
+		}
+	}
 	logger := opts.Logger
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -119,15 +129,37 @@ func RunE2E(ctx context.Context, opts E2EOptions) error {
 		return err
 	}
 
-	srv := &e2eServer{db: db, whois: tailnet.NewE2EWhoIs(e2eUnregisteredIdentity), input: platformtest.NewFakeInput()}
+	srv := &e2eServer{db: db, whois: tailnet.NewE2EWhoIs(e2eUnregisteredIdentity), input: platformtest.NewFakeInput(), live: newE2ELive(), windows: NewFakeWindows()}
 	secrets := platformtest.NewFakeSecretStore()
+	// ライブ操作（#313）: エージェントを使える状態にする（偽のキーの目印・有効化・同意。値は何にも使わない）。OpenAI の Model と Realtime は
+	// 台本・偽のサーバー（e2e_live.go）で、実際の OpenAI へは何も送らない。接続方式は、キーの登録から openai_api_key に移行される（FR-G25）。
+	if err := secrets.Set(platform.SecretOpenAI, e2eAPIKeyMarker); err != nil {
+		_ = db.Close()
+		return err
+	}
+	for key, val := range map[string]any{service.SettingAgentEnabled: true, service.SettingAgentConsentAt: time.Now().UnixMilli()} {
+		raw, err := json.Marshal(val)
+		if err == nil {
+			err = db.Settings().Set(ctx, key, raw)
+		}
+		if err != nil {
+			_ = db.Close()
+			return err
+		}
+	}
+	realtimeURL, stopRealtime, err := e2eRealtimeServer(srv.live.rt)
+	if err != nil {
+		_ = db.Close()
+		return err
+	}
+	defer stopRealtime()
 	clip := platformtest.NewFakeClipboard()
 	// 偽のデスクトップ（e2e_desktop.go）。前面のウィンドウ（偽アプリ T）が無いと、入力は「ホストの画面を操作できません」で拒否される。
 	srv.desktop = newE2EDesktop(srv.input, clip)
 	hostWindows := srv.desktop.windows
 	a, err := New(ctx, Config{
 		Repo:    db,
-		Windows: NewFakeWindows(),
+		Windows: srv.windows, OpenAIModel: srv.live, RealtimeBaseURL: realtimeURL,
 		Platform: Platform{
 			Capturer: srv.desktop.capturer, Input: srv.desktop.app, Windows: hostWindows, Clipboard: clip,
 			UI: platformtest.NewFakeUIAutomation(hostWindows), Launcher: platformtest.NewFakeAppLauncher(),
@@ -165,9 +197,24 @@ func RunE2E(ctx context.Context, opts E2EOptions) error {
 	served := make(chan error, 1)
 	go func() { served <- control.Serve(ln) }()
 
-	logger.Info("e2e server started", "remote", net.JoinHostPort("127.0.0.1", strconv.Itoa(opts.Port)), "control", ln.Addr().String())
+	// ホスト GUI のルーター（声の画面。#313）。loopback の IP リテラルだけで、認証は無い（本番はソケットを開かない）。
+	var guiAddr string
+	var guiSrv *http.Server
+	if opts.GUIAddr != "" {
+		gln, err := net.Listen("tcp", opts.GUIAddr)
+		if err != nil {
+			_ = control.Shutdown(context.Background())
+			_ = a.Shutdown(context.Background())
+			return err
+		}
+		guiAddr = gln.Addr().String()
+		guiSrv = &http.Server{Handler: loopbackOnly(a.gui), ReadHeaderTimeout: 10 * time.Second}
+		go func() { _ = guiSrv.Serve(gln) }()
+	}
+
+	logger.Info("e2e server started", "remote", net.JoinHostPort("127.0.0.1", strconv.Itoa(opts.Port)), "control", ln.Addr().String(), "gui", guiAddr)
 	if opts.Ready != nil {
-		opts.Ready(E2EAddrs{Remote: net.JoinHostPort("127.0.0.1", strconv.Itoa(opts.Port)), Control: ln.Addr().String()})
+		opts.Ready(E2EAddrs{Remote: net.JoinHostPort("127.0.0.1", strconv.Itoa(opts.Port)), Control: ln.Addr().String(), GUI: guiAddr})
 	}
 
 	var serveErr error
@@ -178,6 +225,9 @@ func RunE2E(ctx context.Context, opts E2EOptions) error {
 	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = control.Shutdown(shutdown)
+	if guiSrv != nil {
+		_ = guiSrv.Shutdown(shutdown)
+	}
 	if err := a.Shutdown(shutdown); err != nil && serveErr == nil {
 		serveErr = err
 	}
@@ -193,6 +243,9 @@ type e2eServer struct {
 	db    *repository.DB
 	whois *tailnet.E2EWhoIs
 	input *platformtest.FakeInput
+	// live はライブ操作の偽物（台本の Model・偽の Realtime。e2e_live.go）、windows は偽の Windows（オーバーレイの印の記録）。
+	live    *e2eLive
+	windows *FakeWindows
 	// desktop は偽のデスクトップ（偽アプリ・背景のウィンドウ。e2e_desktop.go）。
 	desktop *e2eDesktop
 
@@ -203,7 +256,7 @@ type e2eServer struct {
 func (s *e2eServer) seed(ctx context.Context) error {
 	return s.db.Clients().Create(ctx, domain.Client{
 		ID: e2eRegisteredClientID, StableNodeID: e2eRegisteredNode, LoginName: e2eRegisteredIdentity.LoginName,
-		DisplayName: e2eRegisteredIdentity.NodeName, WebEnabled: true, MCPEnabled: true, ApprovalMode: domain.ApprovalAuto,
+		DisplayName: e2eRegisteredIdentity.NodeName, WebEnabled: true, MCPEnabled: true, AgentEnabled: true, ApprovalMode: domain.ApprovalAuto,
 	})
 }
 
@@ -221,6 +274,7 @@ func (s *e2eServer) handler() http.Handler {
 	mux.HandleFunc("GET /inputs", s.inputs)
 	mux.HandleFunc("POST /reset", s.reset)
 	s.desktopHandlers(mux)
+	s.liveHandlers(mux)
 	return loopbackOnly(mux)
 }
 
@@ -404,6 +458,10 @@ func (s *e2eServer) reset(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
+	}
+	if err := s.resetLive(ctx); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
 	}
 	s.app.leases.ReleaseAll(string(domain.ReleaseExplicit))
 	clients, err := s.app.admin.Clients(ctx)

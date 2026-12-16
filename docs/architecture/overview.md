@@ -11,8 +11,9 @@
 - **純 Go（cgo なし）**。画像は JPEG のみ（配信・サムネイルとも）
 - tailnet への参加は**ホストの tailscaled** に任せ、本アプリは LocalAPI クライアントになる
 - **内蔵エージェントは「別の操作主体」であり、安全機構は共通**。OpenAI の `computer` ツールが返すアクション（ChatGPT のプラン経路〔`chatgpt`・`chatgpt-codex`〕では関数ツールの呼び出し。[FR-G27](../requirements/functional.md)）を 1 件ずつ、MCP 直接・Web UI と同じ入力層（キルスイッチ → リース → InputGuard → Judge → 操作 → 監査）に通す。モデルが生成したコードをホストで実行する方式（`exec_py` 等）は採らない。ほかに承認を省略できる経路を作らない（[NFR-S15](../requirements/non-functional.md)）。接続方式（ChatGPT のプラン〔公式〕/ ChatGPT のプラン〔Codex 経由〕/ API キー）を自動で切り替えない（[NFR-S22](../requirements/non-functional.md)）
+- **ライブ操作（#313）は、内蔵エージェントのタスクに「方式（`act` / `guide`）・印・ステア・停止」を足した別の入口で、安全機構は共通**。`act` のモデルの入力は同じ入力層（`Control.Do`）に 1 件ずつ通し、`annotate`（画面の印）と `confirm_with_owner`（ホストの承認）は入力ではないのでタスクのループが直接扱う。`guide` は操作リースを取らず `Control.Do` を呼ばない。声（マイク・文字起こし）の入口は**ホスト GUI のルーターだけ**に置き、リモートルーターには作らない（構造で隔離。[FR-LV08](../requirements/functional.md)、[NFR-S24](../requirements/non-functional.md)）
 - **高速パス（任意。既定は無効）は「選ぶだけ」の補助**。TypeSafe の Jev は、アプリが UI Automation から作った**不変の候補表から ID を 1 つ選ぶ**だけで、ツール名・座標・引数を生成しない。迷ったら OpenAI の `computer` ツールのループへ引き継ぎ、**タスクの完了宣言は常に OpenAI が行う**。Jev は Judge ではなく、承認を緩めることはない（[FR-G16](../requirements/functional.md)、[NFR-S17](../requirements/non-functional.md)）
-- **外部通信は GitHub（更新・Codex のエンジンの取得）、OpenAI（エージェント有効時のみ。ChatGPT のサインインを使うときは `auth.openai.com` も）、TypeSafe（高速パス有効時のみ）だけ**。接続方式 `chatgpt-codex` の推論・サインインの通信は、アプリが起動した Codex の子プロセスが行う（アプリは Codex のトークンを持たない。[NFR-S23](../requirements/non-functional.md)）。OpenAI API キー・TypeSafe API キー・ChatGPT の OAuth トークンは Windows 資格情報マネージャーにだけ置く。OpenAI へは常に `store: false` で送る（[FR-G24](../requirements/functional.md)、[NFR-PR03](../requirements/non-functional.md)、ChatGPT のプラン経路は [NFR-PR05](../requirements/non-functional.md)。`chatgpt-codex` は送り方を Codex が決める）
+- **外部通信は GitHub（更新・Codex のエンジンの取得）、OpenAI（エージェント有効時のみ。ChatGPT のサインインを使うときは `auth.openai.com` も。ライブ操作の声のセッションの間だけ Realtime API〔WSS〕も）、TypeSafe（高速パス有効時のみ）だけ**。接続方式 `chatgpt-codex` の推論・サインインの通信は、アプリが起動した Codex の子プロセスが行う（アプリは Codex のトークンを持たない。[NFR-S23](../requirements/non-functional.md)）。ライブ操作の声は、ブラウザのページが OpenAI と直接通信せず、**同じオリジンの `POST /live/voice/:id/audio` でホストのプロセスへ送り、アプリが OpenAI の Realtime API へ中継する**（CSP の `connect-src 'self'` のまま。API キーはプロセスの外へ出ない。音声・文字起こしは保存せず、ログ・監査に出さない。[FR-LV09](../requirements/functional.md)、[NFR-PR06](../requirements/non-functional.md)）。OpenAI API キー・TypeSafe API キー・ChatGPT の OAuth トークンは Windows 資格情報マネージャーにだけ置く。OpenAI へは常に `store: false` で送る（[FR-G24](../requirements/functional.md)、[NFR-PR03](../requirements/non-functional.md)、ChatGPT のプラン経路は [NFR-PR05](../requirements/non-functional.md)。`chatgpt-codex` は送り方を Codex が決める）
 
 ## 技術選定
 
@@ -24,7 +25,7 @@
 | JSON API | Huma | HALT 標準。Lit アイランドが使う JSON API と OpenAPI を提供 |
 | テンプレート | Templ | 型安全な SSR。Atomic Design（atoms / molecules / organisms / pages / layout）で構成 |
 | インタラクション | HTMX（`response-targets`。ホスト GUI の状態の更新は `GET /poll` のポーリング） | サーバー駆動の DOM 更新。CSP（`script-src 'self'` 等）下で動かすため、`allowEval=false`・`includeIndicatorStyles=false` を同梱 JS で設定し、`hx-on` と `js:` 接頭辞は使わない（[NFR-S19](../requirements/non-functional.md)、[フロントエンド設計](frontend.md)） |
-| リッチ UI | Lit（Web Components） | ライブ画面ビューア 1 つだけ（`<remo-screen-viewer>`）。Canvas + WebSocket + 入力キャプチャのため |
+| リッチ UI | Lit（Web Components） | ライブ画面ビューア（`<remo-screen-viewer>`。Canvas + WebSocket + 入力キャプチャのため）と、ライブ操作の声のカード（`<remo-live-voice>`。ホスト GUI だけ。マイク + AudioWorklet + 音声の連続送信のため。#313）の 2 つ |
 | スタイル / ビルド | Tailwind CSS / esbuild | HALT 標準。成果物は `go:embed` で単一バイナリに同梱。`wails3 dev` が開発サーバーの待受を要求するため、`frontend:dev` タスクは esbuild の `--serve=$WAILS_VITE_PORT --servedir=static/dist`（ウォッチ付き）を起動する。これは待受の代替とライブ再ビルドのみで、GUI のページは GUI ルーターが配信する。開発時の静的ファイルはディスクから読む |
 | MCP | 公式 Go SDK（`github.com/modelcontextprotocol/go-sdk` v1.8.0） | `NewStreamableHTTPHandler` で Streamable HTTP を提供。オプションの扱い（`SessionTimeout` 30 分、`MaxRequestBodyBytes` 1 MiB、`Stateless=false`、`CrossOriginProtection` 不使用など）は「ルーターの分離とリクエスト処理」を参照 |
 | tailnet 連携 | `tailscale.com/client/local` | LocalAPI の `WhoIs`、`WatchIPNBus`（IP 変化監視）、`StatusWithoutPeers`。Windows では名前付きパイプ経由でライブラリが接続する |
@@ -53,6 +54,7 @@ graph TD
         OAI["OpenAI API<br/>(Responses / computer ツール または 関数ツール)"]
         CHATGPT["ChatGPT / OpenAI<br/>(Codex の子プロセスが通信。chatgpt-codex のとき)"]
         TSAFE["TypeSafe API<br/>(Jev・高速パス有効時のみ)"]
+        OAIRT["OpenAI Realtime API<br/>(声の文字起こし。ライブ操作の声のセッションの間だけ。WSS)"]
     end
     subgraph Host["ホスト (Windows) — 単一プロセス Nefos Remote"]
         TS["tailscaled"]
@@ -64,6 +66,7 @@ graph TD
         subgraph Local["プロセス内のみ (ソケットなし)"]
             GR["GUI ルーター (Gin)<br/>Wails AssetOptions.Handler"]
             WIN["Wails ウィンドウ<br/>メイン / 承認 / オーバーレイ / トレイ"]
+            MARKS["印のオーバーレイ (MarkSink)<br/>丸・矢印・文字。Win32・クリック透過・キャプチャ除外"]
         end
         subgraph Core["コア (service / domain)"]
             AUTHZ["認可 (Authz)"]
@@ -74,7 +77,8 @@ graph TD
             APPS["許可リスト・拒否リスト・起動の方式 (AppRegistry)<br/>起動してよい / 拒否するアプリ (M1.5)"]
             TOOLS["操作ツール (Control)"]
             STREAM["画面配信 (Streamer)"]
-            AGENT["内蔵エージェント (Agent)<br/>タスク実行ループ"]
+            AGENT["内蔵エージェント (Agent)<br/>タスク実行ループ<br/>(ライブ操作: StartLive / Steer / Stop / Live)"]
+            LIVEVOICE["声の入力 (LiveVoiceService)<br/>音声の中継・文字起こしの受信<br/>(ホスト GUI だけ。#313)"]
             FASTPATH["高速パス (FastPath)<br/>候補表 → Jev → 1 ステップ実行"]
             JUDGE["判定 (Judge)<br/>ルールベース RuleJudge"]
             BUS["イベントバス"]
@@ -112,6 +116,11 @@ graph TD
     FASTPATH --> SECRET
     FASTPATH -- "HTTPS (候補表の JSON のみ・スクリーンショットなし)" --> TSAFE
     GR --> AGENT
+    GR -- "声の音声 (同じオリジン)" --> LIVEVOICE
+    LIVEVOICE -- "Steer / StartLive" --> AGENT
+    LIVEVOICE -- "WSS (マイクの音声。声の同意あり・API キー)" --> OAIRT
+    LIVEVOICE --> SECRET
+    AGENT -- "ShowMarks / ClearMarks" --> MARKS
     RR --> STREAM
     WIN --> GR
     GR --> LEASE
@@ -177,10 +186,10 @@ graph TD
 | `repository` | SQLite へのアクセス（クライアント、トークン、設定、接続要求、監査ログ） | `domain` |
 | `platform` | 画面キャプチャ・入力注入・ウィンドウ列挙・UI Automation（`get_ui_tree`・`find_ui_element`・`wait_for`〔探索 `Find` と要素 ID の引き直し `Resolve`。#266・#267〕・`ui_action`〔パターンでの操作 `Act`。カーソル・フォーカスを動かさない。#268〕と、候補表に使えるスナップショット: 役割 / ControlType・名前・有効・画面外・外接矩形・祖先パス）・クリップボード・資格情報（SecretStore）・オーバーレイ補助・アプリ起動（`AppLauncher`。M1.5）・ファイル選択（`FilePicker`。M1.5）のインターフェースと Windows 実装 | `domain` |
 | `tailnet` | tailscaled 連携（IP 監視、WhoIs + 10 秒キャッシュ、Listener 管理） | `domain` |
-| `openai` | OpenAI Responses API のクライアント（API キー経路の `computer` ツールの要求・応答、ChatGPT のプラン経路の関数ツールとストリーム（SSE）の読み取り、`store: false` 固定、タイムアウト、キー・アクセストークンの読み出し）。`Model` インターフェースの背後に置き、テストではモックする（[NFR-O06](../requirements/non-functional.md)）。ChatGPT のサインイン・更新・失効・接続の状態（#49）は `service` が持つ部品とし、ブラウザの起動・コールバック受信口・資格情報は `platform` / `service` の背後に置く（[API 仕様 §7.5・§7.6](../api/endpoints.md)） | `domain` |
+| `openai` | OpenAI Responses API のクライアント（API キー経路の `computer` ツールの要求・応答、ChatGPT のプラン経路の関数ツールとストリーム（SSE）の読み取り、`store: false` 固定、タイムアウト、キー・アクセストークンの読み出し）。`Model` インターフェースの背後に置き、テストではモックする（[NFR-O06](../requirements/non-functional.md)）。ライブ操作の声（#313）の OpenAI Realtime の文字起こしセッション（WebSocket `wss://api.openai.com/v1/realtime?intent=transcription`。`realtime.go`。16 bit PCM・24 kHz の音声を送り、途中の文字と確定した発話を受ける）と、関数ツール `annotate`・`confirm_with_owner`・方式ごとの一覧 `LiveTools`（`desktop.go`）もここにある。Realtime は `RealtimeTranscriber` の背後に置き、テストでは偽の実装・ループバックの偽の WebSocket サーバーを使う。API キー・音声・文字起こしの本文はエラー・ログに出さない。ChatGPT のサインイン・更新・失効・接続の状態（#49）は `service` が持つ部品とし、ブラウザの起動・コールバック受信口・資格情報は `platform` / `service` の背後に置く（[API 仕様 §7.5・§7.6](../api/endpoints.md)） | `domain` |
 | `codex` | Codex の app-server 経由の ChatGPT のプラン経路（接続方式 `chatgpt-codex`。#247）: 固定した版のカタログ（`catalog`）、エンジンの取得・検証・展開・削除（`engine`）、JSON-RPC（`rpc`）、app-server の子プロセスの起動・ハンドシェイク・サーバー要求の拒否・異常終了の検知（`appserver`。Windows はコンソール窓なし・アプリと一緒に終わるジョブ）、`openai.Model` の実装（desktop の関数ツールを dynamicTools で渡す）。Codex のトークンは読まず・保存しない。`Model` インターフェースの背後に置き、テストでは偽の app-server（`codextest`）を使う（[NFR-O06](../requirements/non-functional.md)）。エンジンの状態・ログイン・接続の状態（`CodexAuthService`）は `service` が持つ | `domain`、`openai` |
 | `typesafe` | TypeSafe（Jev）の HTTP クライアント。境界のインターフェース `Chooser`（`Choose(ctx, ChoiceRequest) (ChoiceResult, error)`）の背後に置き、テストではモックする（[NFR-O06](../requirements/non-functional.md)） | `domain` |
-| `service` | ユースケース。リース、承認、操作ツール、内蔵エージェント、高速パス（`FastPath`。Agent の内部）、Judge、画面配信、監査、更新 | `domain`、`repository`、`platform`、`tailnet`、`openai`、`codex`、`typesafe` |
+| `service` | ユースケース。リース、承認、操作ツール、内蔵エージェント（ライブ操作の `StartLive` / `Steer` / `Stop` / `Live` を含む。#313）、声の入力（`LiveVoiceService`。#313）、高速パス（`FastPath`。Agent の内部）、Judge、画面配信、監査、更新 | `domain`、`repository`、`platform`、`tailnet`、`openai`、`codex`、`typesafe` |
 | `web/handler`、`mcp`、`ws` | HTTP / MCP / WebSocket の入口。`repository` と `platform` を直接使わない | `service`、`domain` |
 | `web` テンプレート | Templ（Atomic Design） | `domain`（表示用データ） |
 
@@ -188,10 +197,10 @@ graph TD
 
 | ルーター | 配信経路 | 提供するもの | 認可 |
 |---------|---------|-------------|------|
-| **GUI ルーター** | Wails `AssetOptions.Handler`（プロセス内。ソケットなし） | ホスト GUI（ダッシュボード、接続要求、クライアント管理、起動許可アプリ、ログ、承認ダイアログ、タスク、エージェント設定（API キー入力）、監査ログ、設定、更新）、`/poll`（GUI の更新。OOB）、`/events`（SSE。GUI は購読しない） | プロセス内到達のみ。ネットワークからは到達不能 |
-| **リモートルーター** | tailnet IP の TCP ポート（FR-S01、既定 8765） | `/mcp`、`/viewer`（Web UI）、`/ws/screen`、`/api/v1/*`、静的ファイル | ミドルウェア連鎖（下図） |
+| **GUI ルーター** | Wails `AssetOptions.Handler`（プロセス内。ソケットなし） | ホスト GUI（ダッシュボード、接続要求、クライアント管理、起動許可アプリ、ログ、承認ダイアログ、タスク、エージェント設定（API キー入力）、**ライブ操作（`/live`。声の入力の `/live/voice*` はここだけ）**、監査ログ、設定、更新）、`/poll`（GUI の更新。OOB）、`/events`（SSE。GUI は購読しない） | プロセス内到達のみ。ネットワークからは到達不能 |
+| **リモートルーター** | tailnet IP の TCP ポート（FR-S01、既定 8765） | `/mcp`、`/viewer`（Web UI）、`/live`（ライブ操作。文字だけ。声のルートは無い〔404〕）、`/ws/screen`、`/api/v1/*`、静的ファイル | ミドルウェア連鎖（下図） |
 
-2 つのルーターは `templ` コンポーネント（atoms / molecules）を共有できるが、ハンドラは共有しない（ホスト専用操作がリモートに露出しないことを構造で保証する）。
+2 つのルーターは `templ` コンポーネント（atoms / molecules）を共有できるが、ハンドラは共有しない（ホスト専用操作がリモートに露出しないことを構造で保証する）。ライブ操作の画面も同じ: 声（マイク・音声の中継・文字起こしの様子）はホスト GUI のルーターだけで、リモートの `/live` は文字だけ（声が使えない理由 `host_only` をサーバーで描く）。両ルーターは、すべての応答に `Permissions-Policy` を付ける（GUI は `microphone=(self)`、リモートは `microphone=(), camera=(), geolocation=()`。[NFR-S24](../requirements/non-functional.md)）。
 
 ```mermaid
 sequenceDiagram
@@ -413,6 +422,68 @@ sequenceDiagram
 - **OpenAI 側のデータ保持**（OpenAI の文書による）: API のデータは既定で学習に使われない。不正利用監視のログは最大 30 日保持される（ゼロデータ保持の承認があれば除く）。`store` を省略または `true` にするとアプリの状態が 30 日以上保持される。画像入力は CSAM のスキャン対象で、ゼロデータ保持でも審査のために保持されうる（[NFR-PR03](../requirements/non-functional.md)）
 - **スクリーンショットの大きさ**: 最大辺の既定は 1568 px（FR-S03）。16:9 では 1568×882 = 49×28 = 1,372 パッチで、文書上の拒否上限 30,000 パッチと、リサイズの予算（10,000 / 2,500 パッチ）を大きく下回る。PNG を `detail: "original"` で送る。測定に基づく調整は設定で行える
 
+### ライブ操作（声・文字による指示。#313）
+
+内蔵エージェントのタスク実行（上のフロー）に、方式・印・ステア・停止・声を足した入口。登録クライアントを介さない**ホスト所有のタスク**（ホスト GUI）と、登録クライアント（tailnet のブラウザ。文字だけ）のどちらも、実行枠は `run_task` と共有する 1 つ（[FR-LV01・LV02](../requirements/functional.md)）。
+
+```mermaid
+sequenceDiagram
+    participant V as <remo-live-voice><br/>(ホスト GUI のページ)
+    participant G as GUI ルーター (/live)
+    participant LV as LiveVoiceService
+    participant RT as OpenAI Realtime<br/>(WSS)
+    participant A as Agent (StartLive / Steer)
+    participant O as OpenAI (Responses 等)
+    participant M as MarkSink<br/>(印のオーバーレイ)
+    participant P as Approval / ホスト GUI
+    V->>G: POST /live/voice (mode)
+    G->>LV: Start(mode) (同意・API キー・キルスイッチの検査)
+    LV->>RT: WebSocket を開く (文字起こし・server VAD)
+    LV-->>V: {id}
+    loop マイクの音 (約 100 ms ごと)
+        V->>G: POST /live/voice/:id/audio (PCM 16 bit 24 kHz)
+        G->>LV: Append
+        LV->>RT: 音声を中継
+        RT-->>LV: 途中の文字 (partial) / 確定した発話 (completed)
+    end
+    V->>G: GET /live/voice/:id (約 300 ms ごと)
+    G-->>V: VoiceSnapshot {seq, state, partial, heard[], task_id}
+    LV->>A: partial が 6 文字以上になった最初の時点で StartLive(ホスト, mode, partial)
+    A-->>LV: task_id
+    loop 確定した発話
+        LV->>A: Steer(task_id, 発話)
+        alt 停止の言葉 (完全一致)
+            A->>A: 決定論的に中断 (cancelled / live_stop)
+        else それ以外
+            A->>A: 「Owner:」の注記をキューへ
+        end
+    end
+    loop タスクのループ (act)
+        A->>A: 次の呼び出しの前にキューの注記を履歴へ足す
+        A->>O: 画面と履歴 (関数ツール desktop + annotate + confirm_with_owner)
+        O-->>A: 関数呼び出し (複数)
+        opt 所有者がその間に話した
+            A->>A: 応答を捨てて呼び直す / バッチの残りは実行しない (owner_spoke)
+        end
+        alt 入力の関数
+            A->>A: Control.Do (キルスイッチ → リース → InputGuard → Judge → 実行 → 監査)
+        else annotate
+            A->>M: ShowMarks (縮小座標 → 物理座標。空なら消去)
+        else confirm_with_owner
+            A->>P: 承認ダイアログ (ApprovalKindJudgeAction。60 秒)
+            P-->>A: 許可 / 拒否 / タイムアウト (拒否・タイムアウトはタスクの終了)
+        end
+    end
+    A->>M: ClearMarks (タスクの終了・キルスイッチ)
+```
+
+- **タスクの始まり**: ホスト GUI の `POST /live/start` または声（最初の 6 文字以上の `partial`）。方式は `act`（入力の関数 + `annotate` + `confirm_with_owner`）か `guide`（`screenshot`・`wait`・`annotate` のみ。操作リースを取らず `Control.Do` を呼ばない）。ウィンドウの入力スコープ（`window_id`）と高速パスは使わない。上限は `agent.max_steps`・`agent.max_duration_sec`（FR-S12）
+- **ステア**: `Steer` は実行中のタスクの「受信箱」（キュー）に所有者の文を足す。タスクのループは、モデルの次の呼び出しの前にキューを空にして履歴へ足し、モデルの応答が所有者の発話のあとに届いたときは捨てて呼び直し、1 回の応答の関数呼び出しの途中で発話が届いたときは残りを実行せず `not_executed`（`owner_spoke`）を返す（FR-LV06）。キューと状態はメモリだけ（所有はタスクの goroutine。[コンポーネント設計 §5.6.2](../components/overview.md)）
+- **停止**: 停止の言葉（`domain.IsStopPhrase`。正規化後の完全一致）・停止ボタン（`POST /live/stop`）・キルスイッチ・ホストの中断のいずれでも、実行中のモデル呼び出しを打ち切り、押下中の入力を解放し、リースを解放し、印を消して `cancelled` にする（FR-G10 と同じ経路。停止の言葉による中断の理由は `live_stop`）
+- **声のセッション**: 同時に 1 つ。ホストのプロセスが OpenAI の Realtime と WebSocket 1 本でつなぐ（ページは OpenAI と直接通信しない）。5 分間音声が届かない・停止・キルスイッチ・声の同意の取り消しで閉じる。閉じても実行中のタスクは止めない。音声・文字起こしはメモリだけで持ち、ログ・監査に出さない（監査は `live.voice_start` / `live.voice_stop` のモードと理由だけ）
+- **印**: 描画は `MarkSink`（`app` のオーバーレイ）。座標は直近のスクリーンショット（プライマリモニター・縮小後）のピクセルで、`Monitor.ScaledToPhysical` で物理座標にして渡す。操作中オーバーレイ（枠 4 本と札）とは別のウィンドウ（最前面・クリック透過・フォーカスを奪わない・`WDA_EXCLUDEFROMCAPTURE`）。タスクの終了・キルスイッチで消す。描画の失敗はタスクを止めず運用ログに残す
+- **リモート（tailnet のブラウザ）**: `/live` は文字だけ（`POST /live/start|say|stop`）。声の経路は無い。クライアントとしてのタスク（`ClientID` あり）は `run_task` と同じ条件（`agent_enabled`・承認モード）で動く
+
 ### 高速パス（Jev による 1 ステップずつの候補選択）
 
 任意機能（`agent.fastpath.enabled`、既定 false）。タスクの先頭で、Jev が候補表から 1 件ずつ選んで実行する。**迷ったら OpenAI のループへ引き継ぎ、一度引き継いだらタスクの終了まで OpenAI のまま**（v1 では戻さない）。完了の宣言は常に OpenAI が、確認用のスクリーンショット 1 枚を見たうえで行う（[FR-G16](../requirements/functional.md)〜[FR-G23](../requirements/functional.md)）。
@@ -494,7 +565,7 @@ sequenceDiagram
 
 ### キルスイッチ
 
-発動経路（トレイ、ダッシュボード、グローバルホットキー）はいずれも `KillSwitch.Trigger()` を呼ぶ。処理順は、(1) 状態を `active` に永続化、(2) 全リース剥奪、(3) 実行中のエージェントのタスクを中断（OpenAI・TypeSafe 呼び出しの取り消し、押下中入力の解放）、(4) リモートルーターのリクエストを 503 `kill_switch_active` で拒否、(5) 全 MCP・WebSocket セッションを切断、(6) オーバーレイ消去、(7) 監査記録。順序は NFR-P05（1 秒以内）を満たすため同期で行い、永続化は先頭に置いて再起動後も維持する（[NFR-S07](../requirements/non-functional.md)）。
+発動経路（トレイ、ダッシュボード、グローバルホットキー）はいずれも `KillSwitch.Trigger()` を呼ぶ。処理順は、(1) 状態を `active` に永続化、(2) 全リース剥奪、(3) 実行中のエージェントのタスク（ライブ操作を含む）を中断（OpenAI・TypeSafe 呼び出しの取り消し、押下中入力の解放）し、ライブ操作の声のセッション（OpenAI Realtime への接続）を閉じ、画面の印を消し、(4) リモートルーターのリクエストを 503 `kill_switch_active` で拒否、(5) 全 MCP・WebSocket セッションを切断、(6) オーバーレイ（操作中オーバーレイと印）消去、(7) 監査記録。順序は NFR-P05（1 秒以内）を満たすため同期で行い、永続化は先頭に置いて再起動後も維持する（[NFR-S07](../requirements/non-functional.md)）。
 
 ## 運用ログと監査ログ
 
@@ -550,6 +621,7 @@ graph TD
   4. エージェントの入力は、上記に加えて Judge（次節）を通す。InputGuard はすべての保持者種別（`mcp` / `web` / `agent`）に同じ規則を適用する
 - **自ウィンドウのキャプチャ除外**: ホスト GUI・承認ダイアログ・オーバーレイは Wails の `ContentProtectionEnabled`（`WDA_EXCLUDEFROMCAPTURE`）を有効にする。AI のスクリーンショットにも Web UI のライブ画面にも写らない。AI が入力の止まる場所を避けられるよう、`own_window` のエラー・`screenshot` の `own_windows`・`list_windows` の `blocked`・`instructions` で範囲（縮小座標の矩形）と印を伝える（画像への描画はしない。FR-M20）
 - **オーバーレイ**（[FR-H07](../requirements/functional.md)）: 全モニターに、モニターごとに縁の細い枠 4 本と上端中央の札を、Win32 のネイティブウィンドウで出す（物理座標。真ん中のウィンドウは作らない。WebView2 の全面ウィンドウは透明が効かず真っ白になったため使わない。#86）。最前面・クリック透過（`WS_EX_TRANSPARENT` + `WS_EX_LAYERED`）・タスクバー非表示・フォーカスを奪わない（`WS_EX_NOACTIVATE`）・キャプチャ除外（`WDA_EXCLUDEFROMCAPTURE`）。リースの保持（`held`）で表示・保持者の変更でラベル更新・解放（アイドル解放・強制剥奪・キルスイッチ・切断を含む）と承認待ちで消去する。札の文言は「操作中: <クライアント名>（種別）」だけ。出している間のモニター構成の変化は追わず、次に出すときに反映する
+- **ライブ操作の印のオーバーレイ**（#313。[FR-LV04](../requirements/functional.md)）: 上のオーバーレイとは**別の**ネイティブウィンドウ（Win32）に、モデルが `annotate` で指した丸・矢印・短い文字（最大 8 個・文字は 40 文字まで）を、印 1 つにつき 1 枚の透明なウィンドウで描く（`MarkSink`。`app` の `overlayController` が実装し、`Windows.ShowMarks` / `HideMarks` を呼ぶ。モニターのどれの内側にもない印は出さない）。最前面・クリック透過（`WS_EX_TRANSPARENT` + `WS_EX_LAYERED`）・タスクバー非表示・フォーカスを奪わない（`WS_EX_NOACTIVATE`）・キャプチャ除外（`WDA_EXCLUDEFROMCAPTURE`。AI のスクリーンショット・ライブ配信・Web UI に写らず、モデルが自分の印を画面として読まない）。座標は物理座標（仮想デスクトップ）で、縮小座標からの変換は `Monitor.ScaledToPhysical`。`annotate` の呼び出しは今の印をすべて置き換え、タスクの終了（持ち主のタスクの `ClearMarks`）・キルスイッチ・シャットダウンで消す（リースの有無では消さない。`guide` はリースを取らない）。InputGuard の `own_window` の対象外（クリック透過の自プロセスのウィンドウとして `At` が飛ばす）。描画の失敗はタスクを止めず運用ログに残す。実機での描画・クリック透過・キャプチャ除外は未確認（[非機能要件「ライブ操作: 未確認」](../requirements/non-functional.md)）
 - **承認ダイアログ**: 承認要求ごとに専用の Wails ウィンドウを開く（Go 側でウィンドウ生成）。内容は GUI ルーターが Templ で描画し、「許可 / 拒否」は HTMX の `hx-post` で GUI ルーターへ送る。操作は入力ガードにより AI から押せない
 
 ## Judge（判定インターフェース）
@@ -574,7 +646,7 @@ type Judge interface {
 フロントエンドは HALT で構成する。規約・ディレクトリ・HTMX パターン・Lit コンポーネント・ビルド・テストの詳細は [フロントエンド設計](frontend.md) に集約する。ここでは全体構成との接点だけを示す。
 
 - 画面の大半（ホスト GUI、ビューアの周辺 UI、リースパネル）は **Templ + HTMX** で描画する。ページ・アクションルートは常に HTML を返し、JSON は `/api/v1` と MCP だけが返す（[API 仕様](../api/endpoints.md) §1）
-- **Lit は `<remo-screen-viewer>` のみ**（Canvas 描画、WebSocket のバイナリフレーム、入力の捕捉）
+- **Lit は `<remo-screen-viewer>`（Canvas 描画、WebSocket のバイナリフレーム、入力の捕捉）と、ホスト GUI の声のカード `<remo-live-voice>`（#313。マイク・AudioWorklet・音声の連続送信）の 2 つ**（M1 の時点では `<remo-screen-viewer>` のみ）
 - ホスト GUI は GUI ルーター（プロセス内）、Web UI はリモートルーター（tailnet）で配信し、ハンドラを共有しない
 
 ### HALT 標準からの差分（要約）
@@ -606,10 +678,10 @@ puppet-remo/
 │   ├── platform/                 # interface 定義
 │   │   └── windows/              # capture(DXGI/GDI), input, window, uia, clipboard, secret(資格情報), launcher(CreateProcess), filepicker
 │   ├── tailnet/                  # LocalAPI クライアント、Watcher、Listener 管理
-│   ├── openai/                   # Responses API クライアント (Model インターフェース + 実装、モック)
+│   ├── openai/                   # Responses API クライアント (Model インターフェース + 実装、モック)。ライブ操作の realtime.go (RealtimeTranscriber の実装: OpenAI Realtime の文字起こし。#313)
 │   ├── codex/                    # Codex 経路 (chatgpt-codex) の app-server クライアント (catalog, engine, rpc, protocol, appserver)
 │   ├── typesafe/                 # TypeSafe (Jev) HTTP クライアント (Chooser インターフェース + 実装、モック)
-│   ├── service/                  # authz, lease, approval, control, agent (fastpath を含む), judge, streamer, audit, updater
+│   ├── service/                  # authz, lease, approval, control, agent (fastpath を含む), judge, streamer, audit, updater, ライブ操作 (live_types.go, agent_live*.go, live_voice*.go。#313)
 │   ├── mcp/                      # MCP サーバー (ツール定義と service 呼び出し)
 │   ├── ws/                       # WebSocket プロトコル (画面フレーム・入力)
 │   ├── router/                   # gui.go, remote.go
@@ -622,6 +694,7 @@ puppet-remo/
 │   ├── src/
 │   │   ├── components/
 │   │   │   ├── screen-viewer/    # <remo-screen-viewer>
+│   │   │   ├── live-voice/       # <remo-live-voice> (ホスト GUI の声のカード。AudioWorklet。#313)
 │   │   │   └── lib/              # ws.ts, logger.ts
 │   │   └── css/
 │   ├── dist/                     # ビルド成果物 (go:embed)
@@ -738,3 +811,4 @@ M1 の `Trigger` は、先にメモリ上の状態を `active` にして（以�
 | 1.33 | 2026-11-27 | 内蔵エージェントに Codex 経路（`chatgpt-codex`。#247）を追加: 設計方針（外部通信に Codex のエンジンの取得・子プロセスの通信）、技術選定（OpenAI クライアントの実装名、資格情報の分割保存）、構成図（Codex の子プロセス）、エージェントのタスク実行に Codex 経路のフローを追記。公式経路のトークンの分割保存を反映し、「実装は未着手」の記述を実装済みに直した。レイヤー表の `codex` の行は実装のスライスが足す | #247 |
 | 1.34 | 2026-11-28 | ディレクトリ構成のツリーに `internal/codex/`（Codex 経路。#247 で追加済み）を足した | #257 |
 | 1.35 | 2026-11-28 | `platform` の UI Automation に、パターンでの要素の操作 `Act`（#268。`ui_action`）を追記 | #268 |
+| 1.36 | 2026-12-16 | ライブ操作（#313）を追加: 設計方針（外部通信に OpenAI Realtime。ページは直接通信せず同じオリジンで中継。ライブ操作の位置づけ）、技術選定の Lit、構成図（OpenAI Realtime・`LiveVoiceService`・印のオーバーレイ）、レイヤー（`openai` の Realtime・`service`）、ルーターの分離（声はホスト GUI のルーターだけ。リモートの `/live` は文字だけ。`Permissions-Policy`）、主要フローに「ライブ操作（声・文字による指示）」を追加、キルスイッチの手順（声のセッション・印）、入力注入と自己保護に印のオーバーレイ、ディレクトリ構成 | #313 |

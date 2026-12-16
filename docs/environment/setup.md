@@ -144,6 +144,7 @@ task e2e                 # Playwright の E2E（static/dist のビルドと Chro
 - Chromium の置き場は環境変数 `PLAYWRIGHT_BROWSERS_PATH`（未設定なら Playwright の既定のキャッシュ）。CI はジョブ専用の `$RUNNER_TEMP/ms-playwright` にする。手元でも `PLAYWRIGHT_BROWSERS_PATH=/tmp/ms-playwright task e2e` のように指せる。導入した版は `@playwright/test` の版に結びつくので、版を上げたら `task frontend:browsers` をやり直す。
 - `bun run e2e` は `static/` で動く。`webServer` が、リポジトリのルートで `go build -tags e2e ./cmd/puppet-remo-e2e` のテスト専用サーバーを作って起動し、制御エンドポイントの `GET /ready` を待つ。ポートの既定はリモートルーター `18765`・制御 `18766`（環境変数 `E2E_REMOTE_PORT`・`E2E_CONTROL_PORT` で変える）。`static/dist`（`bun run build`）が要る。失敗したテストのトレースは `static/test-results/`（`.gitignore`）に残る（`bunx playwright show-trace`）。
 - テスト専用サーバーだけを手で動かして試すには: `cd static && bun run build && cd .. && go run -tags e2e ./cmd/puppet-remo-e2e -port 18765 -control 127.0.0.1:18766`。リモートルーターは `127.0.0.1:18765`、制御エンドポイント（loopback のみ。ホスト側の操作と偽の injector の入力の読み取り）は `127.0.0.1:18766`。使い方は [コンポーネント設計](../components/overview.md) §13.13。
+- **ライブ操作（#313。FR-LV）のテストは、実際の OpenAI に通信しない**（NFR-O06）。OpenAI の Realtime API は、Go の単体テストでは `RealtimeTranscriber` の偽の実装と、ループバックの偽の WebSocket サーバー（`httptest`）で置き換える。テスト専用サーバー（`-tags e2e`）は、ホスト GUI 向けの**偽の OpenAI Realtime サーバー**（ループバック・プロセス内・ビルドタグ `e2e` のファイルだけ）を使い、声の入力（途中の文字・確定した発話・切断・エラー）を決まった台本で再生する。OpenAI の API キーも本物は使わない（ダミー）。マイク（`getUserMedia`）・AudioWorklet は、Lit のテストでは偽の取り込みに差し替える。CI にマイク・OpenAI への通信・本物の API キーは要らない。Windows 実機のマイク・印・実際の Realtime の確認は[実機スモーク](../operations/smoke-windows.md) §4.22
 - テスト専用サーバーは `//go:build e2e` のファイルだけで、`-tags e2e` を付けないビルド（`go build ./...`・`task build`・本番のバイナリ）には入らない。
 
 ### デモサーバー（remotedemo）の待ち受けポート
@@ -224,3 +225,4 @@ OpenAPI の範囲は `/api/v1` の JSON API だけで、MCP のツール定義�
 | 1.6 | 2026-11-27 | 「デモサーバー（remotedemo）の待ち受けポート」を追記（`-addr` でポートを変えられる。Host ヘッダーの検査のポートも追従） | #185 |
 | 1.7 | 2026-11-28 | Git フック節の「CI の残りは `task ci` で確認する」を、`-race` は `task test:race`、Windows の本番ビルドは `GOOS=windows GOARCH=amd64 task build:production`、それ以外は `task ci` と書き分けた（README・`lefthook.yml` も同じ） | #253 |
 | 1.8 | 2026-11-28 | `frontend` ジョブの行と「`task ci` が実行しない CI の検査」の表に、第三者のライセンス表記の検査（`bun scripts/third-party-notices.mjs --check`）を追記 | #254 |
+| 1.9 | 2026-12-16 | ライブ操作（#313）のテストの方針を追記: OpenAI の Realtime は単体テストでは偽の実装・ループバックの偽の WebSocket サーバー、E2E ではテスト専用サーバーの偽の Realtime サーバー（ループバック・プロセス内）で置き換え、CI は実際の OpenAI・マイク・API キーを使わない | #313 |

@@ -35,6 +35,15 @@ const FunctionOutputOK = `{"ok":true}`
 // FunctionOutputNotExecuted は、スコープ付きのタスクでバッチの途中に対象グループが変わり、実行しなかった呼び出しの出力（FR-G27 (4)・#158）。
 const FunctionOutputNotExecuted = `{"ok":false,"error":"not_executed","reason":"group_changed"}`
 
+// FunctionOutputNotExecutedOwnerSpoke は、ライブ操作でバッチの途中にオーナーの指示が届き、実行しなかった呼び出しの出力（#313）。
+const FunctionOutputNotExecutedOwnerSpoke = `{"ok":false,"error":"not_executed","reason":"owner_spoke"}`
+
+// FunctionOutputInvalidMarks は annotate の印の形が不正で、印を出さなかったときの出力（#313）。
+const FunctionOutputInvalidMarks = `{"ok":false,"error":"invalid_marks"}`
+
+// FunctionOutputInvalidCoordinates は annotate の座標が画面の外で、印を出さなかったときの出力（#313。モデルが座標を直して呼び直す）。
+const FunctionOutputInvalidCoordinates = `{"ok":false,"error":"invalid_coordinates"}`
+
 // DesktopTool は関数 1 つの定義。Parameters は JSON Schema（object）。
 type DesktopTool struct {
 	Name        string
@@ -98,6 +107,71 @@ var DesktopTools = []DesktopTool{
 	{Name: "wait", Description: "Wait for the given milliseconds.", Parameters: object([]string{"ms"}, map[string]any{
 		"ms": map[string]any{"type": "integer", "minimum": 0, "maximum": desktopMaxWaitMs},
 	})},
+}
+
+// ライブ操作（#313）の関数。名前は DesktopTools と同じ namespace（API キーの経路では平らな関数）で使う。
+const (
+	AnnotateToolName = "annotate"
+	ConfirmToolName  = "confirm_with_owner"
+)
+
+// AnnotateTool は画面に印（丸・矢印・短い文字）を出す関数（ライブ操作の act・guide）。入力ではなく、ホストの画面の上に描くだけ。
+var AnnotateTool = DesktopTool{
+	Name: AnnotateToolName,
+	Description: "Draw marks on the owner's screen to show where you are acting or to answer where to click. " +
+		"This replaces all marks currently shown; an empty marks array clears them. At most 8 marks. " +
+		"Coordinates are pixels in the latest screenshot.",
+	Parameters: object([]string{"marks"}, map[string]any{
+		"marks": map[string]any{
+			"type": "array", "maxItems": domain.MaxMarks,
+			"items": object([]string{"kind", "x", "y"}, map[string]any{
+				"kind": map[string]any{"type": "string", "enum": []string{string(domain.MarkCircle), string(domain.MarkArrow), string(domain.MarkText)},
+					"description": "circle at (x, y); arrow from (x, y) to `to`; text at (x, y)"},
+				"x":    intProp("x in screenshot pixels"),
+				"y":    intProp("y in screenshot pixels"),
+				"to":   pointProp,
+				"text": map[string]any{"type": "string", "maxLength": domain.MaxMarkTextRunes, "description": "short label (required for text marks)"},
+			}),
+		},
+	}),
+}
+
+// ConfirmTool は取り返しのつかない操作の前にオーナーの承認を求める関数（ライブ操作の act）。
+var ConfirmTool = DesktopTool{
+	Name: ConfirmToolName,
+	Description: "Ask the owner for confirmation. Call this BEFORE any irreversible action such as sending money or messages or deleting something, " +
+		"and perform the action only after it returns ok. If the owner denies it, the task ends.",
+	Parameters: object([]string{"summary"}, map[string]any{
+		"summary": map[string]any{"type": "string", "maxLength": domain.MaxConfirmSummaryRunes, "description": "what you are about to do, in one short sentence"},
+	}),
+}
+
+// LiveTools はライブ操作の方式ごとの関数一覧（#313）。act は DesktopTools に annotate と confirm_with_owner を足したもの、
+// guide は操作しない（screenshot・wait・annotate だけ。入力の関数も confirm も無い）。未知の方式は nil。
+func LiveTools(mode domain.LiveMode) []DesktopTool {
+	switch mode {
+	case domain.LiveModeAct:
+		tools := make([]DesktopTool, 0, len(DesktopTools)+2)
+		tools = append(tools, DesktopTools...)
+		return append(tools, AnnotateTool, ConfirmTool)
+	case domain.LiveModeGuide:
+		tools := make([]DesktopTool, 0, 3)
+		for _, t := range DesktopTools {
+			if t.Name == "screenshot" || t.Name == "wait" {
+				tools = append(tools, t)
+			}
+		}
+		return append(tools, AnnotateTool)
+	}
+	return nil
+}
+
+// NamespaceDescriptionFor は namespace desktop の説明（ライブ操作では印の使い方を足す）。mode が空なら DesktopNamespaceDescription。
+func NamespaceDescriptionFor(mode domain.LiveMode) string {
+	if mode == "" {
+		return DesktopNamespaceDescription
+	}
+	return DesktopNamespaceDescription + " The owner is watching live: use annotate to mark places on the screen."
 }
 
 // ParseDesktopCall は desktop の関数の呼び出し（名前と JSON の引数）を検査して domain.Op にする（FR-G27 (3)）。
@@ -222,8 +296,72 @@ func ParseDesktopCall(name string, args []byte) (domain.Op, error) {
 			return nil, unsupported(name, "ms must be between 0 and 10000")
 		}
 		return domain.Wait{Duration: time.Duration(*in.Ms) * time.Millisecond}, nil
+	case AnnotateToolName:
+		return parseAnnotate(args)
+	case ConfirmToolName:
+		var in struct{ Summary *string }
+		if err := decodeArgs(name, args, &in); err != nil {
+			return nil, err
+		}
+		if in.Summary == nil {
+			return nil, unsupported(name, "summary is required")
+		}
+		n := utf8.RuneCountInString(strings.TrimSpace(*in.Summary))
+		if n < 1 || n > domain.MaxConfirmSummaryRunes {
+			return nil, unsupported(name, "summary must be between 1 and 200 characters")
+		}
+		return domain.Confirm{Summary: strings.TrimSpace(*in.Summary)}, nil
 	}
 	return nil, unsupported("function", "unknown desktop function")
+}
+
+// parseAnnotate は annotate の引数を検査して domain.Annotate にする（marks は必須。空の配列は全部消す）。
+func parseAnnotate(args []byte) (domain.Op, error) {
+	const name = AnnotateToolName
+	var in struct {
+		Marks *[]struct {
+			Kind string
+			X, Y *int
+			To   *struct{ X, Y *int }
+			Text *string
+		}
+	}
+	if err := decodeArgs(name, args, &in); err != nil {
+		return nil, err
+	}
+	if in.Marks == nil {
+		return nil, unsupported(name, "marks is required")
+	}
+	if len(*in.Marks) > domain.MaxMarks {
+		return nil, unsupported(name, fmt.Sprintf("at most %d marks", domain.MaxMarks))
+	}
+	marks := make([]domain.Mark, 0, len(*in.Marks))
+	for i, m := range *in.Marks {
+		kind := domain.MarkKind(m.Kind)
+		switch kind {
+		case domain.MarkCircle, domain.MarkArrow, domain.MarkText:
+		default:
+			return nil, unsupported(name, fmt.Sprintf("mark #%d has an unknown kind", i+1))
+		}
+		if m.X == nil || m.Y == nil {
+			return nil, unsupported(name, fmt.Sprintf("mark #%d needs x and y", i+1))
+		}
+		mark := domain.Mark{Kind: kind, At: domain.Point{X: *m.X, Y: *m.Y}}
+		if m.To != nil {
+			if m.To.X == nil || m.To.Y == nil {
+				return nil, unsupported(name, fmt.Sprintf("mark #%d: to needs x and y", i+1))
+			}
+			mark.To = &domain.Point{X: *m.To.X, Y: *m.To.Y}
+		}
+		if m.Text != nil {
+			mark.Text = *m.Text
+		}
+		if err := mark.Validate(); err != nil {
+			return nil, unsupported(name, fmt.Sprintf("mark #%d is invalid", i+1))
+		}
+		marks = append(marks, mark)
+	}
+	return domain.Annotate{Marks: marks}, nil
 }
 
 // decodeArgs は引数を厳密に読む（未知の項目・型の違い・余分な値は対応しない呼び出し）。値はエラーに含めない。

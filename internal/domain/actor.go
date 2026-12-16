@@ -28,6 +28,9 @@ type Actor struct {
 	ClientID  string // 未登録・host・system は空
 	Label     string // 表示名のスナップショット
 	SessionID string // MCP セッション / viewer_id / task_id（監査用の文字列）
+	// HostOwned はホスト所有者がホスト GUI で指示したエージェントのタスク（ライブ操作の声・文字。#313）。ClientID は空のまま。
+	// 登録クライアントの agent_enabled・承認モードの代わりに、ホスト所有者がその場にいることを根拠にする。Kind が agent のときだけ意味を持つ。
+	HostOwned bool
 }
 
 // SameSession は a と other が同じセッションか（リース保持者の同一性）を返す。

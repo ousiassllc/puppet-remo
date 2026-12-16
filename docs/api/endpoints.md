@@ -1,6 +1,6 @@
 # API 仕様
 
-要件は [機能要件](../requirements/functional.md)（FR-M / FR-G / FR-W）と [非機能要件](../requirements/non-functional.md)、ルーター構成は [アーキテクチャ設計](../architecture/overview.md) を参照。
+要件は [機能要件](../requirements/functional.md)（FR-M / FR-G / FR-LV / FR-W）と [非機能要件](../requirements/non-functional.md)、ルーター構成は [アーキテクチャ設計](../architecture/overview.md) を参照。
 
 ## 1. 概要
 
@@ -8,10 +8,10 @@ Nefos Remote は 2 つのルーターで HTTP を提供する。
 
 | ルーター | 到達性 | 提供するもの |
 |---------|--------|-------------|
-| **リモートルーター** | tailnet IP の TCP ポート（既定 8765。FR-S01）。HTTP のみ | MCP（`/mcp`）、Web UI（`/viewer`）、WebSocket（`/ws/screen`）、JSON API（`/api/v1`） |
-| **GUI ルーター** | プロセス内のみ（Wails `AssetOptions.Handler`）。ソケットを開かない | ホスト GUI（ダッシュボード、接続要求、クライアント管理、起動許可アプリ、承認、タスク、エージェント設定、監査ログ、設定、更新）と SSE |
+| **リモートルーター** | tailnet IP の TCP ポート（既定 8765。FR-S01）。HTTP のみ | MCP（`/mcp`）、Web UI（`/viewer`、ライブ操作の `/live`〔文字だけ。§4.3〕）、WebSocket（`/ws/screen`）、JSON API（`/api/v1`） |
+| **GUI ルーター** | プロセス内のみ（Wails `AssetOptions.Handler`）。ソケットを開かない | ホスト GUI（ダッシュボード、接続要求、クライアント管理、起動許可アプリ、承認、タスク、エージェント設定、ライブ操作〔声の入力を含む。§7.7〕、監査ログ、設定、更新）と SSE |
 
-ホスト専用の操作（承認、トークン発行、API キー登録、**ChatGPT へのサインイン・解除・接続方式の変更、Codex のエンジンの取得・サインイン・サインアウト・エンジンの削除**、キルスイッチ解除、**起動許可アプリの登録・変更・削除、起動の方式の切り替え、拒否リストの登録・変更・削除**など）は GUI ルーターにだけ存在し、リモートルーターには**同名の経路も作らない**（構造で隔離する）。ChatGPT のサインインの間だけ開く OAuth のコールバック受信口は、どちらのルーターでもない別物で、`127.0.0.1` だけで Listen する（[§7.6](#76-chatgpt-のサインインのコールバック受信口)）。接続方式 `chatgpt-codex` のサインインで開くコールバックの受信口は Codex の子プロセスのもので、アプリの HTTP サーバーではない（NFR-S23）。M1 の実装が本書と異なる点（M1 で提供するルート、`/poll`、エラーの形、許可の挙動など）は [§7.5](#75-m1-実装での差分) にまとめる。
+ホスト専用の操作（承認、トークン発行、API キー登録、**ChatGPT へのサインイン・解除・接続方式の変更、Codex のエンジンの取得・サインイン・サインアウト・エンジンの削除**、キルスイッチ解除、**起動許可アプリの登録・変更・削除、起動の方式の切り替え、拒否リストの登録・変更・削除、ライブ操作の声の同意・声の入力**など）は GUI ルーターにだけ存在し、リモートルーターには**同名の経路も作らない**（構造で隔離する）。ChatGPT のサインインの間だけ開く OAuth のコールバック受信口は、どちらのルーターでもない別物で、`127.0.0.1` だけで Listen する（[§7.6](#76-chatgpt-のサインインのコールバック受信口)）。接続方式 `chatgpt-codex` のサインインで開くコールバックの受信口は Codex の子プロセスのもので、アプリの HTTP サーバーではない（NFR-S23）。M1 の実装が本書と異なる点（M1 で提供するルート、`/poll`、エラーの形、許可の挙動など）は [§7.5](#75-m1-実装での差分) にまとめる。
 
 ### 共通規約
 
@@ -23,9 +23,10 @@ Nefos Remote は 2 つのルーターで HTTP を提供する。
 | ID | ULID（クライアント・トークン・接続要求・タスク）。監査ログは整数 |
 | バージョン | JSON API は `/api/v1`。MCP のツール・WebSocket のプロトコルは本書の版で固定し、破壊的変更時に WebSocket のサブプロトコル名（`puppet-remo.v1`）を上げる |
 | 状態を変更するリクエスト（リモート） | ヘッダー `X-Puppet-Remo: 1` 必須（NFR-S03）。Web UI のルートは HTMX のフォーム（`Content-Type: application/x-www-form-urlencoded`）のみ受け付ける。`/api/v1` は参照専用（GET のみ）で、状態を変更する JSON リクエストは存在しない。MCP は Bearer 必須のため対象外 |
-| 応答の種類 | **ページルート・アクションルート（Web UI、GUI）は常に HTML**（`HX-Request` の有無で JSON に切り替えない。ページルートは `HX-Request` でフルページとフラグメントを出し分け、アクションルートは常にフラグメント）。JSON を返すのは `/api/v1/*` と MCP のみ。詳細は [フロントエンド設計](../architecture/frontend.md) |
+| 応答の種類 | **ページルート・アクションルート（Web UI、GUI）は常に HTML**（`HX-Request` の有無で JSON に切り替えない。ページルートは `HX-Request` でフルページとフラグメントを出し分け、アクションルートは常にフラグメント）。JSON を返すのは `/api/v1/*` と MCP と、GUI ルーターの声の入力のルート（`POST /live/voice`・`GET /live/voice/:id` が JSON。`POST /live/voice/:id/audio`・`DELETE /live/voice/:id` は 204。§7.7。`<remo-live-voice>` だけが呼び、HTMX は使わない。エラーは problem+json）のみ。詳細は [フロントエンド設計](../architecture/frontend.md) |
 | サイズ上限 | HTTP ボディ ≤ 1 MiB、WebSocket のクライアント→サーバーのメッセージ ≤ 64 KiB（NFR-S09） |
 | HTML 応答のヘッダー | **両ルーター**のすべての HTML 応答（ページ・フラグメント・エラーページ）に、ミドルウェアが `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'` を付ける（`<meta>` では出さない。NFR-S19）。インラインのスクリプト・スタイル・イベントハンドラ属性は使わない（例外: 待機ページ・エラーページは固定のインライン `<style>` を 1 つ持ち、その SHA-256 ハッシュを `style-src` に置いた CSP を付ける。`/static` が 403 の未登録デバイス向け。frontend.md §7.1）。`connect-src 'self'` は同一オリジンの WebSocket も含む。詳細は [フロントエンド設計](../architecture/frontend.md) |
+| `Permissions-Policy`（#313。NFR-S24） | **全応答**（HTML 以外を含む）に、ミドルウェアが付ける。**GUI ルーター**は `microphone=(self)`（ホスト GUI の同じオリジンのページだけがマイクを使える。ライブ操作の声。FR-LV09）、**リモートルーター**は `microphone=(), camera=(), geolocation=()`（tailnet のブラウザにマイク・カメラ・位置情報を許さない）。CSP は変えない（§1 の値のまま。AudioWorklet のモジュールは同じオリジンの `/static/*` のスクリプト） |
 | 静的ファイルのキャッシュ | `/static/*`（および GUI の静的アセット）は `Cache-Control: no-cache` + `ETag`（ビルド ID）。`If-None-Match` が一致すれば 304 |
 
 ### リモートルーターのミドルウェア連鎖
@@ -104,8 +105,8 @@ FR-M17 のコードに、HTTP 層のコードを加えたもの。
 | `command_start_failed` | 502 | `run_command` | 許可リストの項目だが、プロセスを起動できなかった（実行ファイルが無い・実行できない）（FR-M32）。OS のエラー・パスは載せない |
 | `launch_failed` | 409 | `launch_app` | 許可リストのアプリ（ブラックリスト方式の `path` 指定を含む）だが OS がプロセスを作成できなかった、または `path` が固定ディスク上の実在する実行ファイルでなかった（FR-M19。M1.5。#88）。`structuredContent` に `reason`（`file_missing` / `access_denied` / `elevation_required` / `other`）を付ける。`path` が UNC・ネットワークドライブ・リムーバブルドライブ上なら `access_denied`、存在しなければ `file_missing`。**パス・引数は含めない** |
 | `desktop_unavailable` | 503 | 取得・操作 | ロック画面・UAC 等でキャプチャ・入力できない |
-| `agent_disabled` | 409 | `run_task` / `PUT /agent`（GUI） | エージェント無効、選んだ接続方式（FR-G25）が使えない状態、またはクライアントに利用許可が無い。接続方式が使えない状態のときは `structuredContent.detail.reason`（HTML のエラーフラグメントは、`data-error-code="agent_disabled"` に加えて `data-error-reason="<reason>"` を付ける。§1・§3.4）に理由を付ける: 接続方式 `openai_api_key` は `openai_key_missing`（API キー未登録）、接続方式 `chatgpt` は `chatgpt_not_signed_in`（未サインイン）/ `chatgpt_signing_in`（サインイン中）/ `chatgpt_reauth_required`（認可切れ。再サインインが必要）/ `chatgpt_usage_limited`（使用量の上限による一時停止）、接続方式 `chatgpt-codex` は `codex_unsupported`（この OS・CPU に公式のエンジンが無い）/ `codex_engine_missing`（エンジンが未取得、または固定した版と違う・取得や起動に失敗した状態）/ `codex_not_signed_in`（Codex に未サインイン）/ `codex_signing_in`（サインイン中）/ `codex_reauth_required`（認可切れ。再サインインが必要）/ `codex_usage_limited`（使用量の上限による一時停止）のいずれか（FR-G01・G29・G30・G38・G39）。エージェントの無効・クライアントの利用許可なしは `reason` を付けない |
-| `task_not_found` | 404 | `get_task` / `cancel_task` | 対象が無い、または他クライアントのタスク |
+| `agent_disabled` | 409 | `run_task` / `PUT /agent`（GUI）、`POST /live/start`・`POST /live/voice`（ライブ操作。FR-LV02・LV10） | エージェント無効、選んだ接続方式（FR-G25）が使えない状態、またはクライアントに利用許可が無い。ライブ操作の声（`POST /live/voice`）が使えないときの `detail.reason`（FR-LV10）は `voice_consent_missing`（声の同意が無い）/ `openai_key_missing`（OpenAI API キー未登録。ChatGPT のプランの接続は Realtime を提供しない）/ `agent_disabled`（エージェントが使える状態でない）/ `voice_session_in_use`（すでに声の入力が始まっている）/ `kill_switch`（キルスイッチ中。`POST /live/voice` は 503 `kill_switch_active` ではなく、この理由つきの 409 `agent_disabled` を返す。音声の送信〔`POST /live/voice/:id/audio`〕でキルスイッチを検知したときが 503 `kill_switch_active`）/ `openai_error`（OpenAI のリアルタイムの文字起こしに接続できなかった）/ `openai_unauthorized`（OpenAI が API キーを拒否した。エージェントは無効にしない）。接続方式が使えない状態のときは `structuredContent.detail.reason`（HTML のエラーフラグメントは、`data-error-code="agent_disabled"` に加えて `data-error-reason="<reason>"` を付ける。§1・§3.4）に理由を付ける: 接続方式 `openai_api_key` は `openai_key_missing`（API キー未登録）、接続方式 `chatgpt` は `chatgpt_not_signed_in`（未サインイン）/ `chatgpt_signing_in`（サインイン中）/ `chatgpt_reauth_required`（認可切れ。再サインインが必要）/ `chatgpt_usage_limited`（使用量の上限による一時停止）、接続方式 `chatgpt-codex` は `codex_unsupported`（この OS・CPU に公式のエンジンが無い）/ `codex_engine_missing`（エンジンが未取得、または固定した版と違う・取得や起動に失敗した状態）/ `codex_not_signed_in`（Codex に未サインイン）/ `codex_signing_in`（サインイン中）/ `codex_reauth_required`（認可切れ。再サインインが必要）/ `codex_usage_limited`（使用量の上限による一時停止）のいずれか（FR-G01・G29・G30・G38・G39）。エージェントの無効・クライアントの利用許可なしは `reason` を付けない |
+| `task_not_found` | 404 | `get_task` / `cancel_task`、`POST /live/say`（ライブ操作の追加の指示。FR-LV06） | 対象が無い、または他クライアントのタスク。ライブ操作では、実行中でない・開始した本人でないタスクへの追加の指示も同じ |
 | `internal` | 500 | 共通 | 想定外のエラー。詳細はアプリのログにだけ残し、`detail` には出さない |
 
 エージェントの失敗理由（`judge_denied`、`safety_check_denied`、`unsupported_action`、`openai_error`、ChatGPT のプラン経路の `chatgpt_usage_limit`・`chatgpt_unauthorized`・`chatgpt_error`、Codex 経路の `codex_usage_limit`・`codex_unauthorized`・`codex_engine_unavailable`・`codex_error`）はタスクの `error_code` として `get_task` に載るもので、HTTP のエラーにはならない（`openai_error` は接続方式 `openai_api_key`、`chatgpt_*` は接続方式 `chatgpt`、`codex_*` は接続方式 `chatgpt-codex` の失敗。FR-G29・G30・G38・G39）。高速パス（FR-G16〜G23）の TypeSafe 呼び出しの失敗・拒否・タイムアウトはタスクを失敗させず、OpenAI への引き継ぎとして `handoff_reason`（§3.3 `get_task`）に記録される。高速パスは内部機構であり、エラーコード・API・MCP ツールを増やさない。
@@ -602,6 +603,22 @@ Cookie を使わないため、ブラウザ上のビューアは `viewer_id`（U
 
 **ショートカット送信メニュー**（FR-W06。`keys` の値）: `alt+tab`（Alt+Tab）・`alt+f4`（Alt+F4）・`win+d`（Win+D。`keys` の書式では `win` は修飾キーのため Win キー単独は送れず、デスクトップの表示で代える）・`ctrl+w`（Ctrl+W）・`escape`（Esc）。`ctrl+alt+delete` は含めない（UI から送れない旨を表示する。FR-W08）。ルートは §3.3 の書式であれば任意の `keys` を受けるが、メニューが出すのは上の 5 つだけ。
 
+### 4.3 ライブ操作（`/live`。#313。文字だけ）
+
+認可は §1 の連鎖（登録済みで `web_enabled` なクライアント。操作はそのクライアントとして `run_task` と同じ条件で行う: エージェント有効・同意・接続方式が使える・クライアントの `agent_enabled`・キルスイッチ中でない。FR-LV02）。ビューアの `viewer_id`（§4.1）は使わない（`/live` のページは長く開いたままにするため、接続のない `viewer_id` の 5 分の失効と相性が悪い。本人の判定は連鎖が確定したクライアントの `ClientID`）。**声の経路（`/live/voice*`）はリモートルーターに存在しない（404）**。声が使えない理由は、ページ（`GET /live`）がサーバー側で描く（`data-voice-reason="host_only"`。FR-LV08）。
+
+| メソッド | パス | 概要 | 応答 |
+|---------|------|------|------|
+| GET | `/live` | ライブ操作のページ（方式の選択・文字の指示の入力・停止ボタン・実行中のタスクの様子・`data-voice-reason="host_only"` の声が使えない理由） | 200 HTML（ライブ操作のナビゲーションつき） |
+| GET | `/live/panel` | 実行中（または直近に終わった）タスクの様子のフラグメント。ページが 1 秒ごとにポーリングする（HTMX）。クエリ `panel_rev`・`ctl_rev`（クライアントが持つ版） | 200 HTML（状態が変わったときだけ。実行の有無が変わったときは入力欄も OOB で添える）/ 変化がなければ 204（何も差し替えない。`Cache-Control: no-store`）。自分のタスクだけが見える |
+| POST | `/live/start` | ライブ操作を始める。フォーム `mode`（`act` / `guide`。省略は `act`。定義外は 400 `invalid_argument`）、`text`（最初の指示。1〜10,000 文字） | 200 入力欄（`#live-controls`）と状態（OOB）。`agent_disabled`・`kill_switch_active`・`lease_held_by_other`（実行枠が使用中。`run_task` と共有）など。`text` が空・長すぎは 400 `invalid_argument`（リモートは入力の不備を 400 のまま返す。ホスト GUI は同じ不備を 422 にして返す〔§7.7〕）。本文は 1 MiB まで（超えると 400 `invalid_argument`。マルチパートは読まない） |
+| POST | `/live/say` | 実行中のタスクへ追加の指示を足す（ステア。FR-LV06）。フォーム `task_id`・`text`（1〜10,000 文字）。停止の言葉（完全一致。`domain.IsStopPhrase`）はモデルへ渡さずタスクを中断する | 200 入力欄と状態（OOB）。停止の言葉のときはトースト「止めます。次の操作の前に止まります。」を添える。自分のタスクでない・終了済みは 404 `task_not_found`。空・長すぎは 400 `invalid_argument`（GUI は 422）。本文は 1 MiB まで |
+| POST | `/live/stop` | 実行中のタスクを止める（確認なし・1 操作。FR-LV06）。フォーム `task_id` | 200 入力欄と状態（OOB）とトースト。終了済みなら何もせず 200（冪等）。自分のタスクでなければ 404 `task_not_found` |
+
+- 状態を変更する 3 つの POST は `X-Puppet-Remo: 1` が必須（NFR-S03。HTMX が付ける）。アクションの失敗は、同じステータス・`data-error-code`（`detail.reason` があれば `data-error-reason`）付きのインラインアラート（`HX-Retarget: #alert-root`・`HX-Reswap: innerHTML`）
+- `/live/start|say|stop` は、監査にタスクの既存のイベント（`agent.task_start` ほか。ER「イベントのカタログ」）を残す。指示の本文は監査に残さない（FR-AU03）
+- 動的な応答は `Cache-Control: no-store`
+
 ## 5. WebSocket（`/ws/screen`）
 
 ### 5.1 接続
@@ -719,6 +736,7 @@ GUI は AI が操作できないよう、自ウィンドウをキャプチャか
 | `/update` | 更新の確認・適用。FR-H09。現在の版・チャネル（正式版 / ナイトリー）・適用方法・最後の確認の時刻（未確認なら「未確認」）・新版（版・公開日時・リリースノートの要約・署名の検証結果）と、「今すぐ確認」（`POST /update/check`）・「更新する」（署名を検証できた新版があるときだけ。確認モーダル `GET /update/apply/confirm` を経て `POST /update/apply`）。サイドバーに「更新」。リリースノートは GitHub の Release 由来の外部文字列なので HTML エスケープして表示する（`<pre>`）。確認に失敗したとき（オフライン・非公開のリポジトリ・不正な応答）は、理由の短い文を出す（URL・応答の本文は出さない）。署名鍵が未設定のときは「署名鍵が未設定」と出し、「更新する」を出さない。`dev` ビルドは確認・適用のボタンを出さない | M3（#74） |
 | `/tasks` | タスク一覧（新しい順に 50 件。クエリ `cursor`（不透明な文字列。不正は 422 `invalid_argument`）で次のページ、`back`（そこまでに通った 2 ページ目以降の先頭の `cursor`。繰り返しのクエリ。`cursor` なし・100 件超は 422）で「前へ」（`molecules.Pager` の「前へ／N ページ目／次へ」。#167）。HTMX の部分更新は `#task-list`、`hx-boost` は本文、それ以外はフルページ）。依頼元・指示の先頭 80 文字・状態・ステップ数 / 上限・開始・所要時間の表と詳細へのリンク。`/tasks/{id}`: 詳細（指示、状態、モデル、上限、`step_count`（= `fast_steps` + `openai_steps`）と内訳、`handoff_reason`（8 種の説明付き。無ければ出さない）、使用トークン、最終回答（`completed` のときは「モデルの申告であり、成否の確認は呼び出し側の責任」の注意書きを添える。FR-G13）、`error_code`（既知は説明付き）、作成・開始・終了の時刻、ステップの表（`step_no` 昇順の経路 `fast` / `openai`・アクションの要約・結果・引数（監査が伏せたもの）・`/audit/{audit_id}` へのリンク・サムネイルがあれば `/audit/{audit_id}/thumbnail`）。実行中・承認待ちは状態の行に中断ボタン）。無い `id` は 404 `not_found`。指示・最終回答・ステップの文字列は HTML エスケープし、入力した文字列の本文・要素の値は出さない（FR-G23）。FR-H10 | M4 |
 | `/agent` | エージェント設定（**接続方式の選択**、**ChatGPT のプランのカード**〔`#chatgpt-card`。状態・サインイン / 解除・使用量の上限の表示と対応・ワークスペースのポリシー拒否のときの「Codex 経由で使う」の案内・モデルの選択〕、**Codex 経由のカード**〔`#codex-card`。エンジンの取得・状態・サインイン / サインアウト・使用量の上限の表示と対応・モデルの選択〕、有効化と同意、OpenAI API キー、モデル、上限、`keep_screenshots`、Judge のリスト、**高速パス**: 有効化と同意、TypeSafe API キー、モデル、最小確信度、最大ステップ、除外ラベル）。FR-H11 | M4 |
+| `/live` | ライブ操作（#313。FR-H14・FR-LV）。方式（操作する `act` / 教えるだけ `guide`）と文字の指示での開始、**声のカード**（同意・声の開始 / 停止・途中の文字と確定した発話・使えない理由。ホスト GUI だけ。`<remo-live-voice>`）、実行中のタスクの様子（方式・状態・ステップ数・届けた指示・印の数・結果）、追加の指示の入力欄、停止ボタン。ルートは §7.7。操作主体は常にホスト | M6 |
 | `/poll` | ホスト GUI の更新（OOB のフラグメント。§7.4） | M1 |
 | `/events` | SSE（§7.4）。ホスト GUI のレイアウトは購読しない | M1 |
 
@@ -897,6 +915,29 @@ ChatGPT へのサインイン（FR-G28）で、ブラウザが認可のあとに
 | 応答 | 受け取った 1 回は 200 の静的な HTML（「サインインの結果をアプリに渡しました。このタブを閉じてください」。コード・`state`・アカウント名を含めない。外部のリソースを読み込まない）。400 も静的な短い文言（理由・値を含めない）。`Cache-Control: no-store`、`Content-Security-Policy: default-src 'none'`、`Referrer-Policy: no-referrer`、`X-Content-Type-Options: nosniff` を付ける |
 | 結果の扱い | 受け取った結果はアプリ（`service`）へ渡し、コードの交換・検証・保存はそちらが行う。受信口自身は資格情報を持たず、保存しない。結果は `Bus` で GUI の画面に反映する（`rev_chatgpt`。§7.4） |
 
+### 7.7 ライブ操作（`/live`。#313。FR-LV01〜LV12）
+
+GUI ルーターのライブ操作。操作主体は常にホスト（ホスト所有のエージェント主体。FR-LV02 (1)）で、監査は `actor_type = host`（声のセッション・同意）と、タスクの既存のイベント（FR-LV11）。リモートルーターの `/live`（文字だけ）は §4.3。**声のルートはこの GUI ルーターだけにあり、リモートルーターには存在しない**（FR-LV08・NFR-S24）。
+
+| メソッド | パス | リクエスト | 応答 |
+|---------|------|-----------|------|
+| GET | `/live` | なし | 200 HTML（§7.1）。`HX-Request` でフルページとフラグメントを出し分ける |
+| GET | `/live/panel` | クエリ `panel_rev`・`ctl_rev`（クライアントが持つ版） | 200 HTML のフラグメント（タスクの様子。HTMX が 1 秒ごとにポーリング）。変化がなければ 204。実行の有無が変わったときは入力欄も OOB で添える |
+| POST | `/live/start` | フォーム `mode`（`act` / `guide`。省略は `act`）、`text`（1〜10,000 文字） | 200 入力欄と状態（OOB）。失敗はインラインアラート（`agent_disabled`・`kill_switch_active`・`lease_held_by_other`・`invalid_argument`。入力の不備は 422）。`window_id` は受け付けない（FR-LV02） |
+| POST | `/live/say` | フォーム `task_id`・`text` | 200 入力欄と状態（OOB）。停止の言葉はタスクを中断（理由 `live_stop`。FR-LV06）しトーストを添える。ホスト所有のタスクと、すべてのクライアントのタスクに足せる。実行中でない・無いタスクは 404 `task_not_found` |
+| POST | `/live/stop` | フォーム `task_id` | 200 入力欄と状態（OOB）とトースト。確認なし・1 操作（FR-LV06）。ホストの中断（`CancelByHost`）と同じ（リースの解放・押下中の入力の解放・印の消去）。終了済みなら何もせず 200 |
+| PUT | `/live/voice/consent` | フォーム `consent`（チェックあり = 同意、なし = 取り消し） | 200 声のカード（OOB のトースト）。記録・取り消しは `live.voice.consent_at`（FR-S26）と監査 `live.voice_consent`（`{ granted }`。fail-closed: 監査に書けなければ戻して `audit_unavailable` 503）。**取り消すと開いている声のセッションを閉じる**。保存に失敗したときは、アラート（`HX-Retarget: #alert-root`）に加えて、保存されている状態の声のカードを OOB で描き直す（ブラウザーのチェックの表示を実際の状態に戻す） |
+| POST | `/live/voice` | フォーム `mode`（`act` / `guide`。この声から始めるタスクの方式） | 200 JSON `{"id": "<セッション ID>"}`。使えないときは problem+json の 409 `agent_disabled`（`detail.reason`: `agent_disabled` / `voice_consent_missing` / `openai_key_missing` / `kill_switch` / `voice_session_in_use` / `openai_error` / `openai_unauthorized`。§2。キルスイッチ中も 503 ではなく `kill_switch` の理由つきの 409）。応答の `detail` は理由ごとの固定文で、`reason` はそのコード（`<remo-live-voice>` は `detail` だけを読み、`code`・`reason` は読まない）。同時に 1 セッション。監査 `live.voice_start` |
+| POST | `/live/voice/:id/audio` | 本文: 16 bit PCM・24 kHz・モノラル・リトルエンディアンの音声（`Content-Type: application/octet-stream`、1 回 **1 MiB まで**） | 204（本文なし）。`Content-Type` が違えば 415、1 MiB を超える本文は、ルーターの本文の上限（GUI は 1 MiB）が problem+json を作る前に断り、**413（`text/plain`。problem+json ではない）**、空・不正は 400 `invalid_argument`、セッションが無い（終わっている・閉じた）は 404 `not_found`（`detail`: 「声の入力が見つかりません。すでに終わっています。」）、キルスイッチ中は 503 `kill_switch_active`（セッションも閉じる）。**音声は応答・ログ・監査のどこにも出さない**（NFR-PR06）。アプリが OpenAI の Realtime へ中継する（FR-LV09）。5 分間届かないとセッションを閉じる |
+| GET | `/live/voice/:id` | なし（ページが約 300 ms ごとにポーリング） | 200 JSON `VoiceSnapshot`: `{"seq", "state", "partial", "heard", "task_id", "error", "error_message"?}`。`seq` は変化のたびに増える。`state` は `listening` / `speaking` / `closed`。`partial` は話している途中の文字（まだ確定していない）、`heard` は確定した発話（届いた順。最大 20 件）、`task_id` はこの声から始めたタスク（まだ無ければ空）、`error` は終わった理由のコード（`openai_error` / `openai_unauthorized` / `idle_timeout`〔音声が一定時間届かない〕/ `agent_disabled` / `voice_consent_missing`〔同意の取り消し〕/ `kill_switch`。サービスの `VoiceError*`・`VoiceReason*`。本文・キーは含まない。FR-LV10）、`error_message` はそのコードの固定の説明（未知のコードは「声の入力を終えました。」で、コードは見せない）。閉じたあとも 60 秒は最後の様子を返す。セッションが無ければ 404 `not_found` |
+| DELETE | `/live/voice/:id` | なし | 204。声のセッションを終える（実行中のタスクは止めない。止めるのは `POST /live/stop`・停止の言葉・キルスイッチ）。すでに終わっていても 204。監査 `live.voice_stop`（`{ mode, reason }`） |
+
+- 状態を変更するルート（POST・PUT・DELETE）はプロセス内到達のみのため `X-Puppet-Remo` を要しない（§7 の冒頭）。声の 4 ルートは JSON か 204 で、`<remo-live-voice>`（Lit。`fetch`）だけが呼ぶ（HTMX ではない）
+- 声のルートの失敗は problem+json（§2）。`detail` は利用者向けの固定の文で、音声・文字起こし・キーを含めない
+- 声は、エージェントが有効・同意済みで、声の同意があり、OpenAI API キーが登録済みで、キルスイッチが解除されているときだけ使える（FR-LV10）。理由コードの画面の文言はホスト GUI が描く
+- 声のセッションは、停止（`DELETE`）・キルスイッチ・声の同意の取り消し・5 分間の無音（音声が届かない）で閉じる。閉じても実行中のタスクは続く
+- ホスト GUI の応答の `Permissions-Policy` は `microphone=(self)`（§1。NFR-S24）。Wails の WebView2 でのマイクの許可は Windows 実機で未確認（FR-LV12）
+
 ## 8. 決定事項と実装時の検証事項
 
 ### 8.1 決定事項
@@ -920,6 +961,7 @@ ChatGPT へのサインイン（FR-G28）で、ブラウザが認可のあとに
 | 実機の `CreateProcess` による起動（M1.5） | 登録した `.exe`（引数・作業ディレクトリ付き）が、シェルを経由せず標準権限で起動し、`pid` が返ること。パスや引数に空白・日本語・引用符を含むときに、登録どおりに渡ること。`requireAdministrator` のアプリが `launch_failed`（`elevation_required`）になること |
 | ファイル選択ダイアログ（M1.5） | `POST /apps/pick-file` が、ダイアログを開いている間（長時間を含む）WebView で応答待ちのままタイムアウトせず、選択後に入力欄へパスが入ること。キャンセルで 204 になること。ダイアログが MCP の入力（`key` / `type`）を受けないこと（NFR-S06） |
 | 固定ディスクの判定と実体のパスの解決（#88。ブラックリスト方式の `path` 指定の起動） | 固定ディスク（`DRIVE_FIXED`）上の `.exe` だけが起動でき、UNC・ネットワークドライブ・リムーバブルドライブは `launch_failed`（`access_denied`）、存在しなければ `file_missing` になること。シンボリックリンク・ジャンクション・8.3 短縮名を経由したパスが実体のパスに解決され、拒否リストの照合が実体のパスで効くこと。拒否リストの項目に当たると `app_denied` で起動しないこと（`app_id` で起動する許可リストのアプリも同じ）。`\\?\` の接頭辞が付かないドライブ文字の実体のパスで起動すること |
+| ライブ操作の声（#313。FR-LV12。[非機能要件「ライブ操作: 未確認」](../requirements/non-functional.md)・[実機スモーク](../operations/smoke-windows.md)） | Wails の WebView2 でホスト GUI の `/live` がマイクを使えること（`Permissions-Policy: microphone=(self)`・許可のプロンプト）、AudioWorklet の読み込み、音声の中継（`POST /live/voice/:id/audio`）と OpenAI Realtime との実際の通信（イベントの形）。`/live/panel` が WebView の中で 1 秒ごとに動くこと |
 | ChatGPT のプラン経路（#49・#247。未確認の点は [非機能要件](../requirements/non-functional.md)「ChatGPT プラン経路: 未確認」「Codex 経路: 未確認」） | 既定のブラウザからの戻りがループバックの受信口に届くこと（ブラウザ・セキュリティソフトの影響）、受信口のポート（`1455`・`1457`・空きポート）が認可の `redirect_uri` として受理されること、サインインの完了が `/poll` で GUI に反映されること、`POST /agent/chatgpt/open-usage` が既定のブラウザで使用量の設定を開くこと、確認モーダルの確定（`confirmed=1`）が WebView でだけ送られること、公式のポリシー拒否のコールバックの `error` の形、Codex の子プロセスのコールバックのポートと受信口の衝突、Codex のエンジンの取得（約 88 MB）・サインイン・モデル一覧・`/poll` の `rev_codex` による反映 |
 
 ## 改訂履歴
@@ -996,3 +1038,4 @@ ChatGPT へのサインイン（FR-G28）で、ブラウザが認可のあとに
 | 1.67 | 2026-11-28 | §3.3 の `ui_action` に `scroll_into_view`（ScrollItem の ScrollIntoView）と `set_range_value`（RangeValue の SetValue。`number` 引数。範囲外は丸めず `invalid_argument`）を追加。`element_read_only` の対象に `set_range_value` を追加（FR-M31。#278） | #278 |
 | 1.68 | 2026-12-12 | ネイティブアプリの QA 向けの拡張（#310）: §3.3 のツール表に `close_window`（WM_CLOSE 相当の穏やかな終了。FR-M33）を追加。`get_ui_tree` に `element_id`（部分木）、`find_ui_element` に `within`・`nth`・`value`／`value_redacted`（パスワード欄は値を伏せて矩形だけ返す）、`acquire_control` に `window_id`、`resume_target` ツール、`get_control_status` に `scope`、initialize の `capabilities.experimental["puppet-remo"]`（`scoped_lease` ほか）を追加。`scoped_lease_unsupported`（`invalid_argument` の `detail.reason`）を追加 | #310 |
 | 1.69 | 2026-12-14 | 製品名の残りを Nefos Remote に改めた: MCP の `instructions` の説明文（§3.1）と、`own_window` の `input_blocked` のメッセージ例（`the target is a Nefos Remote window`）。MCP のサーバー名 `puppet-remo`・ツール名・エラーコードは変えない | #192 |
+| 1.70 | 2026-12-16 | ライブ操作（#313。FR-LV）を追加: §4.3（リモートルーターの `/live`・`/live/panel`・`/live/start|say|stop`。文字だけ。声のルートは無い〔404〕）、§7.1 の `/live`、§7.7（GUI ルーターの `/live*` と声の `PUT /live/voice/consent`・`POST /live/voice`・`POST /live/voice/:id/audio`・`GET`・`DELETE /live/voice/:id`）、§1 の共通規約に `Permissions-Policy`（GUI は `microphone=(self)`、リモートは `microphone=(), camera=(), geolocation=()`）と声の JSON ルートの注記、§2 のエラーコード（`agent_disabled` の声の `detail.reason`・`task_not_found`）、§8.2 の実機の確認項目 | #313 |

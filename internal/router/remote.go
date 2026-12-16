@@ -29,11 +29,11 @@ type RemoteConfig struct {
 
 // NewRemote はリモートルーター（tailnet IP の TCP ポートで配信する）を返す。
 //
-// 配信するのは /mcp・GET /ws/screen・Web UI（GET /、/viewer*。API 仕様 §4.2）・GET /static/*（M2）・GET /api/v1/*
+// 配信するのは /mcp・GET /ws/screen・Web UI（GET /、/viewer*、/live*。API 仕様 §4.2）・GET /static/*（M2）・GET /api/v1/*
 // （読み取り専用の JSON API。API 仕様 §6）。連鎖は全リクエストの手前に置くので、経路が存在しなくても、未登録デバイスの接続要求・キルスイッチの 503・
 // Host / Origin の検査は同じように働く。連鎖を通った未知の経路は 404。
 // ホスト GUI のハンドラは、ここには決して登録しない（構造で分離する）。
-// csp は連鎖の外側（連鎖が返す拒否の応答にも付く位置）に置く。
+// csp・Permissions-Policy（マイク・カメラ・位置情報を禁じる。声はホスト GUI だけ。FR-LV08）は連鎖の外側（連鎖が返す拒否の応答にも付く位置）に置く。
 func NewRemote(cfg RemoteConfig) (http.Handler, error) {
 	c := cfg.Chain
 	if c.Hosts == nil || c.KillSwitch == nil || c.WhoIs == nil || c.Authz == nil || cfg.MCP == nil || cfg.WS == nil ||
@@ -51,8 +51,11 @@ func NewRemote(cfg RemoteConfig) (http.Handler, error) {
 	mux.Handle("GET /{$}", web)
 	mux.Handle("/viewer", web)
 	mux.Handle("/viewer/", web)
+	// ライブ操作（文字だけ。#313）。声のルート（/live/voice*）は置かない（ホスト GUI のルーターだけ）。/live/ の下の他の経路は web が 404 にする
+	mux.Handle("/live", web)
+	mux.Handle("/live/", web)
 	mux.Handle("/", http.NotFoundHandler())
-	return middleware.CSP()(middleware.Remote(c, mux)), nil
+	return middleware.CSP()(middleware.PermissionsPolicy(middleware.PermissionsPolicyRemote)(middleware.Remote(c, mux))), nil
 }
 
 // newWebEngine は Web UI のルートを Gin で配信する（動的な応答の Cache-Control: no-store はハンドラが付ける）。

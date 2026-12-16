@@ -32,6 +32,9 @@ type StepInput struct {
 	// Instructions は関数ツールの経路（ChatGPT のプラン・Codex）の指示（FR-G26 の instructions / Codex の baseInstructions）。
 	// computer ツールの経路は使わない（指示は History の最初のユーザーメッセージにある）。
 	Instructions string
+	// Live はライブ操作（#313）の方式。空は通常のタスク。空でなければ、関数ツールの経路は LiveTools(Live) の関数を渡し、
+	// API キーの経路は computer ツールに加えて平らな関数 annotate（act は confirm_with_owner も）を渡す。
+	Live domain.LiveMode
 }
 
 // StepOutput は 1 回の応答。
@@ -43,11 +46,12 @@ type StepOutput struct {
 	// 座標は縮小スクリーンショットの座標（FR-G06）で、Monitor は domain.MonitorPrimary。
 	// screenshot アクションは含めない（ループは各ステップの後に必ず新しい画面を返す）。
 	Actions []domain.Op
-	// CallID は computer_call の call_id。空でないことと computer_call が返ったことは同値で、空なら最終回答（FinalText）。
+	// CallID は computer_call の call_id。空でないことと computer_call が返ったことは同値。CallID も Calls も空なら最終回答（FinalText）。
 	CallID       string
 	SafetyChecks []SafetyCheck // pending_safety_checks（FR-G08）
 	// Calls は関数ツールの経路（FR-G27）の、応答の function_call（namespace desktop）を出力の順に並べたもの。
-	// computer ツールの経路では常に空。関数ツールの経路では、空なら最終回答（FinalText）。
+	// computer ツールの経路では、ライブ操作（StepInput.Live）の annotate・confirm_with_owner の function_call だけが入る（computer_call と同じ応答に
+	// 並びうる。通常のタスクでは常に空）。関数ツールの経路では、空なら最終回答（FinalText）。
 	Calls     []ToolCall
 	FinalText string // computer_call / function_call が返らなかったときの最終回答
 	Usage     Usage  // input / output トークン
@@ -57,7 +61,7 @@ type StepOutput struct {
 type ToolCall struct {
 	CallID string
 	Name   string    // desktop の関数名（left_click など）。監査・ログ用
-	Op     domain.Op // 実行する操作。screenshot は nil（実行時に新しい画面を撮るだけ）
+	Op     domain.Op // 実行する操作。screenshot は nil（実行時に新しい画面を撮るだけ）。annotate・confirm_with_owner は domain.Annotate・domain.Confirm（Control.Do を通らない）
 }
 
 // TaskCloser は、タスクごとにサーバー側の状態を持つ Model（Codex の app-server のスレッド）が実装する任意のインターフェース。

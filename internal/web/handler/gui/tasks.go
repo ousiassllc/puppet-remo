@@ -13,6 +13,7 @@ import (
 
 	"github.com/ousiassllc/puppet-remo/internal/domain"
 	"github.com/ousiassllc/puppet-remo/internal/service"
+	"github.com/ousiassllc/puppet-remo/internal/web/liveview"
 	"github.com/ousiassllc/puppet-remo/internal/web/organisms"
 	"github.com/ousiassllc/puppet-remo/internal/web/pages"
 	"github.com/ousiassllc/puppet-remo/internal/web/view"
@@ -37,28 +38,6 @@ const (
 	taskCancelingToast = "タスクの中断を要求しました。"
 )
 
-// taskStatusTexts は状態の表示（FR-G03）。completed はモデルの申告なので、詳細に注意書きを添える。
-var taskStatusTexts = map[domain.TaskStatus]struct {
-	label string
-	tone  view.BadgeTone
-}{
-	domain.TaskPendingApproval: {"承認待ち", view.ToneWarn},
-	domain.TaskRunning:         {"実行中", view.ToneOK},
-	domain.TaskCompleted:       {"完了", view.ToneOK},
-	domain.TaskFailed:          {"失敗", view.ToneDanger},
-	domain.TaskCancelled:       {"中断", view.ToneNeutral},
-	domain.TaskLimitReached:    {"上限に到達", view.ToneWarn},
-	domain.TaskAborted:         {"異常終了", view.ToneWarn},
-	domain.TaskDenied:          {"承認が拒否された", view.ToneWarn},
-}
-
-func taskStatusText(s domain.TaskStatus) (string, view.BadgeTone) {
-	if t, ok := taskStatusTexts[s]; ok {
-		return t.label, t.tone
-	}
-	return string(s), view.ToneNeutral
-}
-
 // taskHandoffTexts は高速パスから OpenAI への引き継ぎ理由（FR-G20 の 8 種）の説明。
 var taskHandoffTexts = map[domain.HandoffReason]string{
 	domain.HandoffAbstain:            "高速パスが判断を保留した",
@@ -69,16 +48,6 @@ var taskHandoffTexts = map[domain.HandoffReason]string{
 	domain.HandoffGoalMaybeDone:      "目的を達成した可能性がある",
 	domain.HandoffFastStepLimit:      "高速ステップの上限に達した",
 	domain.HandoffChooserUnavailable: "選択器（TypeSafe）が利用できなかった",
-}
-
-// taskErrorTexts は失敗の理由（agent_tasks.error_code。docs/architecture/er.md）の説明。未知のコードはコードだけを出す。
-var taskErrorTexts = map[string]string{
-	"input_blocked":       "入力がブロックされた（管理者権限のウィンドウ・Nefos Remote 自身のウィンドウなど）",
-	"judge_denied":        "ルール（Judge）が操作を拒否した",
-	"approval_denied":     "ホストが承認を拒否した（または時間切れ）",
-	"safety_check_denied": "OpenAI の安全チェックをホストが拒否した（または時間切れ）",
-	"unsupported_action":  "未対応のアクションが返された",
-	"openai_error":        "OpenAI との通信またはモデルの応答でエラーが起きた",
 }
 
 // taskDuration は経過時間の表示。1 秒未満は「1 秒未満」。
@@ -138,7 +107,7 @@ func taskSteps(t domain.Task) string {
 
 // taskStatusView は状態の 1 行。中断のボタン（CancelURL）は、終了していないタスクにだけ付ける（状態駆動）。
 func (h *Handler) taskStatusView(t domain.Task) view.TaskStatus {
-	label, tone := taskStatusText(t.Status)
+	label, tone := liveview.StatusText(t.Status)
 	v := view.TaskStatus{DOMID: taskStatusDOMID(t.ID), Code: string(t.Status), Label: label, Tone: tone, Steps: taskSteps(t), Elapsed: h.taskElapsed(t)}
 	if !t.Status.Terminal() {
 		v.CancelURL = taskDetailURL(t.ID) + "/cancel"
@@ -176,7 +145,7 @@ func (h *Handler) runningTasksView(ctx context.Context) view.RunningTasks {
 func (h *Handler) taskRows(tasks []domain.Task) []view.TaskRow {
 	rows := make([]view.TaskRow, 0, len(tasks))
 	for _, t := range tasks {
-		label, tone := taskStatusText(t.Status)
+		label, tone := liveview.StatusText(t.Status)
 		rows = append(rows, view.TaskRow{
 			ShortID: shortTaskID(t.ID), DetailURL: taskDetailURL(t.ID), Client: taskClientLabel(t), PromptExcerpt: promptExcerpt(t.Prompt),
 			Code: string(t.Status), Label: label, Tone: tone, Steps: taskSteps(t), Created: h.formatTime(t.CreatedAt), Elapsed: h.taskElapsed(t),
@@ -263,7 +232,7 @@ func (h *Handler) taskDetailView(c *gin.Context, d service.TaskDetail) view.Task
 		Status: h.taskStatusView(d.Task), Model: d.Model, MaxSteps: d.MaxSteps, MaxDurationSec: d.MaxDurationSec,
 		StepCount: d.StepCount, FastSteps: d.FastSteps, OpenAISteps: d.OpenAISteps,
 		InputTokens: strconv.FormatInt(d.InputTokens, 10), OutputTokens: strconv.FormatInt(d.OutputTokens, 10),
-		ResultText: d.ResultText, ErrorCode: d.ErrorCode, ErrorLabel: taskErrorTexts[d.ErrorCode],
+		ResultText: d.ResultText, ErrorCode: d.ErrorCode, ErrorLabel: liveview.ErrorText(d.ErrorCode),
 		Created: h.formatTime(d.CreatedAt), Started: h.formatTimePtr(d.StartedAt, ""), Finished: h.formatTimePtr(d.FinishedAt, ""),
 		Steps: h.taskStepRows(d.Steps), BackURL: "/tasks",
 	}

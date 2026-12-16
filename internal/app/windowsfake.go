@@ -10,7 +10,7 @@ import (
 // このファイルは Windows の偽の実装（テストと、実 Wails の無い開発用デモが使う。platform/platformtest と同じ位置づけ）。
 // 呼び出しを記録するだけで、ウィンドウは作らない。
 
-// FakeWindows は Windows の偽物。OpenApproval の呼び出しと各ダイアログが閉じられたか、ShowOverlay・HideOverlay の呼び出しを記録する。
+// FakeWindows は Windows の偽物。OpenApproval の呼び出しと各ダイアログが閉じられたか、ShowOverlay・HideOverlay・ShowMarks・HideMarks の呼び出しを記録する。
 type FakeWindows struct {
 	main *FakeMainWindow
 
@@ -22,6 +22,18 @@ type FakeWindows struct {
 	overlayShown  bool
 	overlayLabel  string
 	overlayEvents chan OverlayCall
+
+	markCalls  []MarkCall
+	marksShown bool
+	marks      []domain.ScreenMark
+	markEvents chan MarkCall
+}
+
+// MarkCall は ShowMarks・HideMarks の呼び出し 1 件。
+type MarkCall struct {
+	Hide     bool // true なら HideMarks（Monitors・Marks は空）
+	Monitors []domain.Monitor
+	Marks    []domain.ScreenMark
 }
 
 // OverlayCall は ShowOverlay・HideOverlay の呼び出し 1 件。
@@ -33,7 +45,7 @@ type OverlayCall struct {
 
 // NewFakeWindows は FakeWindows を返す。
 func NewFakeWindows() *FakeWindows {
-	return &FakeWindows{main: &FakeMainWindow{}, opened: make(chan *FakeApprovalWindow, 64), overlayEvents: make(chan OverlayCall, 64)}
+	return &FakeWindows{main: &FakeMainWindow{}, opened: make(chan *FakeApprovalWindow, 64), overlayEvents: make(chan OverlayCall, 64), markEvents: make(chan MarkCall, 64)}
 }
 
 func (f *FakeWindows) Main() MainWindow { return f.main }
@@ -107,6 +119,61 @@ func (f *FakeWindows) OverlayShown() (shown bool, label string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.overlayShown, f.overlayLabel
+}
+
+// ShowMarks は呼び出しを記録する。実装と同じく monitors が空なら何もせず、marks が空なら HideMarks と同じ（印を消す）。
+func (f *FakeWindows) ShowMarks(monitors []domain.Monitor, marks []domain.ScreenMark) {
+	if len(marks) == 0 {
+		f.HideMarks()
+		return
+	}
+	if len(monitors) == 0 {
+		return
+	}
+	c := MarkCall{Monitors: slices.Clone(monitors), Marks: slices.Clone(marks)}
+	f.mu.Lock()
+	f.markCalls = append(f.markCalls, c)
+	f.marksShown, f.marks = true, slices.Clone(marks)
+	f.mu.Unlock()
+	f.notifyMarks(c)
+}
+
+// HideMarks は出していたときだけ呼び出しを記録する（実装と同じく、出していなければ何もしない）。
+func (f *FakeWindows) HideMarks() {
+	f.mu.Lock()
+	if !f.marksShown {
+		f.mu.Unlock()
+		return
+	}
+	f.marksShown, f.marks = false, nil
+	c := MarkCall{Hide: true}
+	f.markCalls = append(f.markCalls, c)
+	f.mu.Unlock()
+	f.notifyMarks(c)
+}
+
+func (f *FakeWindows) notifyMarks(c MarkCall) {
+	select {
+	case f.markEvents <- c:
+	default:
+	}
+}
+
+// MarkEvents は ShowMarks・HideMarks の呼び出しを、呼ばれた順に届ける（テストの待ち合わせ用。容量 64）。
+func (f *FakeWindows) MarkEvents() <-chan MarkCall { return f.markEvents }
+
+// MarkCalls は ShowMarks・HideMarks の全記録（呼ばれた順）。
+func (f *FakeWindows) MarkCalls() []MarkCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.markCalls)
+}
+
+// MarksShown は印を今出しているかと、その marks。
+func (f *FakeWindows) MarksShown() (shown bool, marks []domain.ScreenMark) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.marksShown, slices.Clone(f.marks)
 }
 
 // FakeApprovalWindow は偽の承認ダイアログ。

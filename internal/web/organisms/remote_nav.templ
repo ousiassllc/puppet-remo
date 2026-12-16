@@ -1,0 +1,27 @@
+package organisms
+
+// RemoteNav* はリモートの Web UI のヘッダーのナビで、いま開いているページ（aria-current）。
+const (
+	RemoteNavViewer = "viewer"
+	RemoteNavLive   = "live"
+)
+
+type remoteNavItem struct {
+	Key   string
+	Label string
+	URL   string
+}
+
+var remoteNavItems = []remoteNavItem{
+	{RemoteNavViewer, "ビューア", "/viewer"},
+	{RemoteNavLive, "ライブ操作", "/live"},
+}
+
+// RemoteNav はリモートのヘッダーのナビ（ビューア・ライブ操作。ページ全体の遷移）。ビューアから離れると WebSocket が切れ、操作権は解放される。
+templ RemoteNav(active string) {
+	<nav aria-label="メイン" class="ml-auto flex items-center gap-2" data-remote-nav>
+		for _, it := range remoteNavItems {
+			<a href={ templ.SafeURL(it.URL) } class={ navLinkClass(it.Key == active) } { navLinkAttrs(it.Key == active)... }>{ it.Label }</a>
+		}
+	</nav>
+}

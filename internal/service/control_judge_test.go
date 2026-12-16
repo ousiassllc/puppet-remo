@@ -789,3 +789,20 @@ func TestControlAgentActionsGetThumbnails(t *testing.T) {
 		}
 	})
 }
+
+// Judge の判定の間（計画のあと・実行の前）に呼び出し元が取り消された（停止・キルスイッチによるタスクの中断）ら、注入せず ctx のエラーを返す。
+func TestControlAgentCancelledBeforeExecuteInjectsNothing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	judge := &stubJudge{fn: func(context.Context, domain.Action, domain.WindowInfo) (domain.Verdict, Reason, error) {
+		cancel() // 判定の最中にタスクが止められた
+		return domain.VerdictAllow, Reason{}, nil
+	}}
+	je := newJudgeEnv(t, domain.ApprovalAuto, judge)
+	if _, err := je.control.Do(ctx, ctlAgent, clickFront); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if hasInputCall(je.ctlEnv, "Click") || hasInputCall(je.ctlEnv, "MoveTo") {
+		t.Error("input was injected after the cancel")
+	}
+}

@@ -63,8 +63,10 @@ type Deps struct {
 	Settings Settings
 	Tasks    TaskSummaries
 	Windows  Windows
-	Clock    domain.Clock // タスクの経過時間の基準
-	Logger   *slog.Logger // nil なら slog.Default()
+	// Live はライブ操作（#313。文字だけ。声はホスト GUI だけで、ここには LiveVoice を置かない。FR-LV08）。
+	Live   service.LiveAgent
+	Clock  domain.Clock // タスクの経過時間の基準
+	Logger *slog.Logger // nil なら slog.Default()
 }
 
 // Handler はリモートの Web UI のハンドラ。
@@ -75,8 +77,8 @@ type Handler struct {
 
 // New は Handler を作る。
 func New(d Deps) (*Handler, error) {
-	if d.Sessions == nil || d.Leases == nil || d.Control == nil || d.Settings == nil || d.Tasks == nil || d.Windows == nil || d.Clock == nil {
-		return nil, errors.New("remote: sessions, leases, control, settings, tasks, windows and clock are required")
+	if d.Sessions == nil || d.Leases == nil || d.Control == nil || d.Settings == nil || d.Tasks == nil || d.Windows == nil || d.Live == nil || d.Clock == nil {
+		return nil, errors.New("remote: sessions, leases, control, settings, tasks, windows, live and clock are required")
 	}
 	h := &Handler{d: d, log: d.Logger}
 	if h.log == nil {

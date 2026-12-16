@@ -67,14 +67,17 @@ func TestSeedRendersTheM4Screens(t *testing.T) {
 }
 
 func TestRunRejectsUnknownFlagValues(t *testing.T) {
-	if err := run("127.0.0.1:0", "nope", approvalNone, agentEmpty); err == nil {
+	if err := run("127.0.0.1:0", "nope", approvalNone, agentEmpty, liveIdle); err == nil {
 		t.Error("an unknown -lease must be rejected")
 	}
-	if err := run("127.0.0.1:0", leaseHeld, "nope", agentEmpty); err == nil {
+	if err := run("127.0.0.1:0", leaseHeld, "nope", agentEmpty, liveIdle); err == nil {
 		t.Error("an unknown -approval must be rejected")
 	}
-	if err := run("127.0.0.1:0", leaseHeld, approvalNone, "nope"); err == nil {
+	if err := run("127.0.0.1:0", leaseHeld, approvalNone, "nope", liveIdle); err == nil {
 		t.Error("an unknown -agent must be rejected")
+	}
+	if err := run("127.0.0.1:0", leaseHeld, approvalNone, agentEmpty, "nope"); err == nil {
+		t.Error("an unknown -live must be rejected")
 	}
 }
 
@@ -111,6 +114,47 @@ func TestSeedRendersEveryAgentState(t *testing.T) {
 			}
 			rec := httptest.NewRecorder()
 			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/agent", nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d", rec.Code)
+			}
+			for _, w := range want[state] {
+				if !strings.Contains(rec.Body.String(), w) {
+					t.Errorf("body lacks %q", w)
+				}
+			}
+		})
+	}
+}
+
+// -live の各状態で /live が描画でき、スクリーンショットの元になる要点（状態・声のカード）が出る。
+func TestSeedRendersEveryLiveState(t *testing.T) {
+	want := map[string][]string{
+		liveIdle:       {`data-live-state="none"`, "remo-live-voice", `data-live-form="start"`},
+		liveRunning:    {`data-live-state="active"`, `data-live-form="say"`, "data-live-stop", "もう少し大きい文字にして", "操作する"},
+		liveGuide:      {`data-live-state="active"`, "教えるだけ（操作しない）", "印刷するにはどこを押せばいい？"},
+		liveEnded:      {`data-live-state="ended"`, "data-live-result", "408"},
+		liveFailed:     {`data-live-error="approval_denied"`, "ホストが承認を拒否した"},
+		liveNoConsent:  {`data-voice-reason="voice_consent_missing"`},
+		liveNoKey:      {`data-voice-reason="openai_key_missing"`, "OpenAI の API キーを エージェント設定 で登録してください"},
+		liveKillSwitch: {`data-voice-reason="kill_switch"`},
+	}
+	for _, state := range liveStates {
+		t.Run(state, func(t *testing.T) {
+			f := seed(leaseHeld, approvalNone)
+			seedLive(f, state)
+			d := f.Deps()
+			d.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+			h, err := gui.New(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dist := fstest.MapFS{"css/app.css": {Data: []byte("body{}")}, "js/app.js": {Data: []byte("")}}
+			r, err := router.NewGUI(router.GUIConfig{Handler: h, Static: static.NewHandler(dist, true)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/live", nil))
 			if rec.Code != http.StatusOK {
 				t.Fatalf("status = %d", rec.Code)
 			}

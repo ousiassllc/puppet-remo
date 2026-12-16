@@ -40,19 +40,28 @@ func (r *run) planLoop() outcome {
 		if err := r.checkBeforeStep(); err != nil {
 			return r.failure(err)
 		}
-		// リースの確認は活動として数える（モデルの呼び出しの間にアイドルタイムアウトで解放されない）。
-		if err := r.a.cfg.Leases.Check(r.actor); err != nil {
-			return r.failure(err)
+		// リースの確認は活動として数える（モデルの呼び出しの間にアイドルタイムアウトで解放されない）。guide（ライブ操作）はリースを取らない。
+		if !r.guide() {
+			if err := r.a.cfg.Leases.Check(r.actor); err != nil {
+				return r.failure(err)
+			}
 		}
+		r.drainOwnerNotes() // 届いたオーナーの文を、モデルの次の呼び出しの前に履歴へ（ライブ操作）
 		out, err := r.planStep(ctx, model, gate)
 		if err != nil {
 			return r.failure(err)
 		}
 		r.countOpenAIStep(out.Usage)
+		if r.checkSteered() != nil {
+			// モデルを呼んでいる間にオーナーの文が届いた（ライブ操作）: 最終回答でも呼び出しでも、この応答は実行せず履歴にも入れず、
+			// 文を読ませて呼び直す（文を落としたまま完了にしない）。
+			continue
+		}
 		if len(out.Calls) == 0 { // 関数の呼び出しが無い = 最終回答（完了を宣言できるのはモデルだけ。FR-G13）
 			return outcome{status: domain.TaskCompleted, result: domain.TruncateRunes(out.FinalText, MaxAgentResultRunes)}
 		}
 		r.hist.AddOutput(out.Items)
+		r.steered = false
 		executed, total, yielded, partial, err := r.runCalls(ctx, out.Calls)
 		if err != nil {
 			return r.failure(err)
@@ -65,41 +74,54 @@ func (r *run) planLoop() outcome {
 		if err != nil {
 			return r.failure(err)
 		}
-		note := ""
-		if yielded {
-			note = yieldNote(executed, total, partial)
-		}
-		r.hist.AddUserImage(shot, note)
+		r.hist.AddUserImage(shot, r.yieldText(yielded, executed, total, partial))
 	}
 }
 
 // runCalls は 1 回の応答の function_call を順に 1 件ずつ実行し、call ごとに function_call_output を履歴へ足す（FR-G27）。
-// screenshot（Op が nil）は何も実行しない（新しい画面は呼び出しの後に必ず撮る）。スコープ付きで対象グループが変わったら、実行済みの
-// 呼び出しは OK、変わった呼び出しとそれ以降は not_executed の出力にして中断する（yielded。executed・total・partial の意味は runActions と同じで、
-// 件数は Op を持つ呼び出しの数）。拒否・ブロックが 1 件でもあれば、残りは実行せず err（FR-G07）。
+// screenshot（Op が nil）は何も実行しない（新しい画面は呼び出しの後に必ず撮る）。ライブ操作の annotate・confirm_with_owner は
+// Control.Do を通さずループが直接扱う（runLiveOp）。スコープ付きで対象グループが変わったら、またはライブ操作でオーナーの文が届いたら
+// （errSteered）、実行済みの呼び出しは OK、そこから先は not_executed の出力にして中断する（yielded。executed・total・partial の意味は
+// runActions と同じで、件数は Control.Do を通す Op を持つ呼び出しの数）。拒否・ブロックが 1 件でもあれば、残りは実行せず err（FR-G07）。
 func (r *run) runCalls(ctx context.Context, calls []openai.ToolCall) (executed, total int, yielded, partial bool, err error) {
 	if r.scope != nil {
 		r.scope.diff = domain.GroupDiff{}
 	}
 	for _, c := range calls {
-		if c.Op != nil {
+		if isControlOp(c.Op) {
 			total++
 		}
 	}
 	for i, c := range calls {
-		if c.Op != nil {
-			if err := r.doOp(ctx, c.Op); err != nil {
-				if r.scope != nil && IsGroupChanged(err) {
-					for _, rest := range calls[i:] {
-						r.hist.AddFunctionOutput(rest.CallID, openai.FunctionOutputNotExecuted)
-					}
-					return executed, total, true, IsGroupChangedPartial(err), nil
+		output := openai.FunctionOutputOK
+		var err error
+		switch op := c.Op.(type) {
+		case nil:
+		case domain.Annotate, domain.Confirm:
+			output, err = r.runLiveOp(ctx, op)
+		default:
+			err = r.doOp(ctx, op)
+		}
+		if err != nil {
+			switch {
+			case errors.Is(err, errSteered):
+				r.steered = true
+				for _, rest := range calls[i:] {
+					r.hist.AddFunctionOutput(rest.CallID, openai.FunctionOutputNotExecutedOwnerSpoke)
 				}
-				return executed, total, false, false, err
+				return executed, total, true, false, nil
+			case r.scope != nil && IsGroupChanged(err):
+				for _, rest := range calls[i:] {
+					r.hist.AddFunctionOutput(rest.CallID, openai.FunctionOutputNotExecuted)
+				}
+				return executed, total, true, IsGroupChangedPartial(err), nil
 			}
+			return executed, total, false, false, err
+		}
+		if isControlOp(c.Op) {
 			executed++
 		}
-		r.hist.AddFunctionOutput(c.CallID, openai.FunctionOutputOK)
+		r.hist.AddFunctionOutput(c.CallID, output)
 	}
 	return executed, total, false, false, nil
 }
@@ -113,7 +135,11 @@ func (r *run) planStep(ctx context.Context, model openai.Model, gate PlanGate) (
 	}
 	mctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	out, err := model.Step(mctx, openai.StepInput{Model: r.task.Model, History: r.hist, Instructions: agentPlanInstructions})
+	instructions := agentPlanInstructions
+	if r.live != nil {
+		instructions = agentPlanLiveInstructions(r.live.mode)
+	}
+	out, err := model.Step(mctx, openai.StepInput{Model: r.task.Model, History: r.hist, Instructions: instructions, Live: r.liveMode()})
 	if err == nil {
 		return out, nil
 	}
