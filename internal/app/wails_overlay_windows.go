@@ -69,6 +69,7 @@ type overlayWin struct {
 	ink []domain.Rect
 	// 札だけ: 文言・フォント・行の高さ・余白（描画で使う）
 	label                     bool
+	mark                      *markGeometry // 印の窓だけ（ライブ操作。wails_overlay_marks_windows.go）。nil なら枠か札
 	first, detail             string
 	fontFirst, fontDetail     uintptr
 	heightFirst, heightDetail int
@@ -93,6 +94,8 @@ type overlayThread struct {
 
 	// 以下はスレッドだけが触る。
 	screens                          []overlayScreen
+	marks                            []*overlayWin // 印の窓（枠・札とは別に持つ）
+	markColors                       overlayColors
 	byHwnd                           map[uintptr]*overlayWin
 	outerBrush, innerBrush, lblBrush uintptr
 	textColor                        uint32
@@ -110,6 +113,19 @@ type wailsOverlay struct {
 	monitors []domain.Monitor // 出しているウィンドウを作ったときのモニター構成（出していなければ nil）
 }
 
+// ensureThread はメッセージループのスレッドが無ければ起動する（印の窓も同じスレッドに作る）。呼ぶときは o.mu を持つ。
+func (o *wailsOverlay) ensureThread() error {
+	if o.th != nil {
+		return nil
+	}
+	th, err := startOverlayThread()
+	if err != nil {
+		return err
+	}
+	o.th = th
+	return nil
+}
+
 // ShowOverlay は Windows の実装。すでに出していてモニター構成が同じなら、札の文言だけを差し替える。
 // 構成が違えば（モニターの抜き差し・解像度・配置・DPI の変更）作り直す。出している最中の構成の変化は追わず、次の ShowOverlay で反映する。
 // 失敗してもリースの取得は妨げない: ログに残し、出さない。
@@ -121,13 +137,9 @@ func (w wailsWindows) ShowOverlay(monitors []domain.Monitor, label string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
-	if o.th == nil {
-		th, err := startOverlayThread()
-		if err != nil {
-			w.h.log.Warn("operation overlay is not shown", "error", err)
-			return
-		}
-		o.th = th
+	if err := o.ensureThread(); err != nil {
+		w.h.log.Warn("operation overlay is not shown", "error", err)
+		return
 	}
 	first, detail := splitOverlayLabel(label)
 	var err error
@@ -395,7 +407,12 @@ func (t *overlayThread) show(w *overlayWin, r domain.Rect, alpha byte, monitor i
 	}
 	w.hwnd = hwnd
 	t.byHwnd[hwnd] = w
-	if !w32.SetLayeredWindowAttributes(hwnd, 0, alpha, w32.LWA_ALPHA) {
+	if w.mark != nil {
+		// 印: 抜き色（markColorKey）のピクセルだけを透明にする。図形・札は不透明に描く。
+		if !w32.SetLayeredWindowAttributes(hwnd, colorRef(markColorKey), 0, w32.LWA_COLORKEY) {
+			return errors.New("overlay: SetLayeredWindowAttributes(LWA_COLORKEY) failed")
+		}
+	} else if !w32.SetLayeredWindowAttributes(hwnd, 0, alpha, w32.LWA_ALPHA) {
 		return errors.New("overlay: SetLayeredWindowAttributes failed")
 	}
 	if !w32.SetWindowDisplayAffinity(hwnd, w32.WDA_EXCLUDEFROMCAPTURE) {
@@ -511,6 +528,10 @@ func (t *overlayThread) paint(hwnd uintptr) {
 		return
 	}
 	w, ok := t.byHwnd[hwnd]
+	if ok && w.mark != nil {
+		t.paintMark(hdc, rc, w)
+		return
+	}
 	if !ok || !w.label {
 		w32.FillRect(hdc, rc, t.innerBrush)
 		if ok {

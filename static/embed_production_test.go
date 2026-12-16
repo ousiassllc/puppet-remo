@@ -24,6 +24,7 @@ func TestEmbeddedDistHasEveryAssetTheLayoutLoads(t *testing.T) {
 	}
 	for _, name := range []string{
 		"css/app.css", "js/htmx.min.js", "js/htmx-config.js", "js/response-targets.min.js", "js/sse.min.js", "js/app.js", "js/screen-viewer.js",
+		"js/live-voice.js", "js/live-voice-worklet.js",
 	} {
 		rec := get(name)
 		if rec.Code != http.StatusOK || rec.Body.Len() == 0 {

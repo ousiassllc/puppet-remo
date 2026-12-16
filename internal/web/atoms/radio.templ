@@ -1,0 +1,15 @@
+package atoms
+
+// RadioProps はラジオボタンの引数。同じ Name のラジオが 1 つの選択肢のグループになる。
+type RadioProps struct {
+	ID      string
+	Name    string
+	Value   string
+	Checked bool
+	Attrs   Attrs
+}
+
+// Radio はラジオボタン（OS 標準の見た目。選択色だけ --accent にする）。選択肢の一群は fieldset + legend で囲み、各項目を label で包む。
+templ Radio(p RadioProps) {
+	<input id={ p.ID } name={ p.Name } type="radio" value={ p.Value } checked?={ p.Checked } class="size-4.5 shrink-0 accent-accent" { p.Attrs... }/>
+}

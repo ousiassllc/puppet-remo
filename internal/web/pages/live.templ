@@ -1,0 +1,32 @@
+package pages
+
+import (
+	"github.com/ousiassllc/puppet-remo/internal/web/layout"
+	"github.com/ousiassllc/puppet-remo/internal/web/organisms"
+	"github.com/ousiassllc/puppet-remo/internal/web/view"
+)
+
+const liveTitle = "ライブ操作"
+
+// Live はホスト GUI のライブ操作のフルページ（声のカードあり）。
+templ Live(v view.LivePage) {
+	@layout.GUI(liveTitle, v.Chrome) {
+		@organisms.LiveBody(v)
+	}
+}
+
+// LiveBoosted は hx-boost の遷移への応答。
+templ LiveBoosted(v view.LivePage) {
+	@layout.Boosted(liveTitle, v.Chrome) {
+		@organisms.LiveBody(v)
+	}
+}
+
+// RemoteLive はリモートの Web UI のライブ操作のページ（文字だけ。声のカードは無く、声が使えない理由を出す）。
+templ RemoteLive(v view.LivePage) {
+	@layout.Remote(liveTitle, organisms.RemoteNavLive) {
+		<main id="live-root" class="space-y-6">
+			@organisms.LiveBody(v)
+		</main>
+	}
+}

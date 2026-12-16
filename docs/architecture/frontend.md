@@ -23,7 +23,7 @@
 | JSON API | Huma | `/api/v1` の OpenAPI 3.1 生成と入出力検証（読み取り専用の小さな API のみ） |
 | テンプレート | Templ | 型安全な Go の HTML テンプレート |
 | インタラクション | HTMX 2.x + 拡張 `response-targets`（両 UI）。ホスト GUI の状態の更新は `GET /poll` のポーリング（§5.3） | サーバー駆動の DOM 更新 |
-| リッチ UI | Lit（Web Components） | ライブ画面ビューア `<remo-screen-viewer>` のみ |
+| リッチ UI | Lit（Web Components） | ライブ画面ビューア `<remo-screen-viewer>` と、ライブ操作の声のカード `<remo-live-voice>`（ホスト GUI だけ。#313） |
 | スタイル | Tailwind CSS | Templ にはユーティリティクラス、Lit には Shadow DOM 内の `css` |
 | ビルド | esbuild（TypeScript）、Tailwind CLI | 成果物を `static/dist/` に出力し、本番は `go:embed` で同梱 |
 | シェル | Wails v3 | ホスト GUI の WebView。GUI ルーターを `AssetOptions.Handler` に渡す |
@@ -68,7 +68,7 @@ graph TD
 | Cookie セッション + CSRF トークン（meta タグ） | **Cookie を使わない**。識別は WhoIs、CSRF 対策は Host / Origin 検証 + カスタムヘッダー `X-Puppet-Remo: 1`（`<body hx-headers>` で全 HTMX リクエストに付与） | tailnet 上の ID が真実の源で、Cookie の認証が無い（NFR-S03） |
 | 単一の HTTP サーバー | **GUI ルーター（プロセス内）とリモートルーター（tailnet）に分離** | ホスト専用の操作を構造でネットワークから隔離する |
 | HTMX 拡張は最小限 | ホスト GUI は拡張を `response-targets` だけにし、状態の更新は `GET /poll` のポーリング（`hx-trigger="every 3s"` + OOB）にする。`sse` 拡張は読み込まない | 承認要求・リース・接続要求を GUI へ反映する（NFR-P06）。Wails v3.0.0 の Windows の AssetServer は応答をバッファして SSE が届かないため（§5.3）。Web UI は WebSocket で足りる |
-| Lit は編集系のリッチ UI | ライブ画面ビューア 1 つのみ | 要件が 1 画面に限られる |
+| Lit は編集系のリッチ UI | ライブ画面ビューア `<remo-screen-viewer>`（リモートの Web UI）と、ライブ操作の声 `<remo-live-voice>`（ホスト GUI だけ。マイク・AudioWorklet・音声のチャンク送信がブラウザの API でしか書けないため。#313）の 2 つ | 要件が 2 画面に限られる |
 | Huma で JSON API（アクションも含む） | `/api/v1/*` は読み取り専用（状態・モニター・リース）のみ。**アクションはすべて HTML を返す HTMX のルート**。MCP と WebSocket は Huma の対象外 | 状態を変更する操作の利用者は HTMX だけ。JSON の変更 API は不要 |
 | 静的ファイルは Gin の `Static`、本番は `max-age=31536000` | `go:embed` した `dist/` を両ルーターで配信し、**`Cache-Control: no-cache` + `ETag`（ビルド ID）**。開発は `!production` ビルドでディスクから配信（**ユーザー承認済み**） | 単一バイナリ配布。ファイル名にハッシュを付けないため、アプリの更新後に利用者のブラウザが古い JS を長期保持する事故を避ける |
 | 開発は `air` + `templ generate --watch` + `bun run dev` | **`wails3 dev`**（Go の再ビルドと再起動は Wails が行う）+ `templ generate --watch` + `frontend:dev`（esbuild のウォッチ + `WAILS_VITE_PORT` での待ち受け、Tailwind のウォッチ。§8.3） | Wails の開発サーバーとホットリロードが二重にならないようにする。`wails3 dev` は `frontend:dev` が待ち受けることを前提にする（§8.3） |
@@ -83,9 +83,9 @@ internal/web/
 ├── view/                     # Templ に渡す表示用モデル（domain から handler が組み立てる）
 ├── handler/
 │   ├── gui/                  # GUI ルーター用: dashboard, requests, clients, tokens, approvals,
-│   │                         #   apps, tasks, agent, audit, settings, update, poll(OOB), events(SSE)
-│   └── remote/               # リモートルーター用: viewer, lease, clipboard, keys
-├── middleware/               # csp, hostcheck, csrfheader, whois, allowlist, bearer, killswitch
+│   │                         #   apps, tasks, agent, live（ライブ操作と声。#313）, audit, settings, update, poll(OOB), events(SSE)
+│   └── remote/               # リモートルーター用: viewer, lease, clipboard, keys, live（ライブ操作。文字だけ。#313）
+├── middleware/               # csp, permissions（Permissions-Policy）, hostcheck, csrfheader, whois, allowlist, bearer, killswitch
 ├── atoms/                    # 共有: button, input, textarea, select, checkbox, badge, spinner, toast, icon, kbd, range
 ├── molecules/                # 共有: card, modal, form_field, lease_badge, status_pill, token_reveal, empty_state
 ├── organisms/
@@ -107,6 +107,7 @@ static/
 ├── src/
 │   ├── components/
 │   │   ├── screen-viewer/    # remo-screen-viewer.ts（+ テスト）
+│   │   ├── live-voice/       # remo-live-voice.ts（声のカード。#313）、capture.ts（getUserMedia・AudioContext・AudioWorklet）、audio.ts（16 bit PCM・24 kHz・モノラルへの変換。純粋な関数）、protocol.ts（`/live/voice*` の応答の読み取り）、pcm-worklet.ts（AudioWorklet のプロセッサ。別のエントリー）（+ テスト）
 │   │   └── lib/              # ws.ts, logger.ts
 │   ├── app/                  # htmx-config.ts（classic スクリプト）, app.ts（グローバルのエラーリスナー・トークンのコピー）
 │   └── css/app.css           # Tailwind のエントリーポイント
@@ -330,7 +331,7 @@ func (h *Handler) Clients(c *gin.Context) {
 
 **Web Component を作る基準**: リアルタイム編集、複雑なドラッグ＆ドロップ、Canvas / WebGL の描画、WebSocket によるリアルタイム同期のいずれか。HTMX で足りるもの（フォーム、一覧の更新、モーダル、承認ダイアログのカウントダウンなど）には使わない。
 
-本プロジェクトで基準に該当するのは **ライブ画面ビューアのみ**（Canvas 描画、WebSocket のバイナリフレーム、マウス・キーの捕捉）。承認ダイアログの 60 秒のカウントダウンは、サーバーが残り時間を描画した HTMX（`hx-trigger="every 1s"` での再取得）または CSS で作り、Lit にはしない。
+本プロジェクトで基準に該当するのは **ライブ画面ビューア**（Canvas 描画、WebSocket のバイナリフレーム、マウス・キーの捕捉）と、**ライブ操作の声のカード `<remo-live-voice>`**（#313。マイクの取り込み・AudioWorklet・音声のチャンクの連続送信と文字起こしのポーリングは、ブラウザの API でしか書けず、HTMX の枠に収まらない。§6.5）の 2 つ。承認ダイアログの 60 秒のカウントダウンは、サーバーが残り時間を描画した HTMX（`hx-trigger="every 1s"` での再取得）または CSS で作り、Lit にはしない。
 
 | ライブラリ | 状態 | 内容 |
 |-----------|------|------|
@@ -340,7 +341,7 @@ func (h *Handler) Clients(c *gin.Context) {
 
 画面座標・キーの変換（`remo-screen-viewer` 内の入力処理）は、コンポーネントと同じディレクトリに置く（共通ライブラリには出さない）。
 
-**命名**: カスタム要素の接頭辞は `remo`（`<remo-screen-viewer>`）。
+**命名**: カスタム要素の接頭辞は `remo`（`<remo-screen-viewer>`・`<remo-live-voice>`）。
 
 ### 6.2 `<remo-screen-viewer>`
 
@@ -446,6 +447,25 @@ stateDiagram-v2
 | 再接続 | 指数バックオフ（500 ms から、上限 15 s）で最大 10 回。**再接続しない閉じコード**: 4400 / 4401 / 4429 / 4503 / 4510。再接続した後は `onOpen` が再度呼ばれる。試行の数は、接続のたびにサーバーから 1 つでもメッセージを受け取ったら 0 に戻る（接続して直ぐ閉じる繰り返しは数え続けて、上限で止まる） |
 | コールバック | `onOpen`、`onMessage`、`onClose(code)`、`onGiveUp` |
 
+### 6.5 `<remo-live-voice>`（ライブ操作の声。#313。FR-LV08〜LV11）
+
+**ホスト GUI の `/live` だけ**に置く（リモートの Web UI には置かない。声のルートがリモートルーターに無いため。FR-LV08）。サーバーが描く声のカード（`organisms`。同意のチェック・使えない理由・方式の選択・開始 / 停止のボタン）の中の 1 要素として、HTMX の外側に置く（`<remo-screen-viewer>` と同じ。HTMX のスワップで中身を壊さない）。声が使えない状態（同意なし・API キー未登録・キルスイッチなど）のときは、サーバーが理由を描く（状態駆動レンダリング。理由のコードは API 仕様 §7.7）。
+
+| 項目 | 内容 |
+|------|------|
+| 属性 | `mode`（`act` / `guide`。ページの方式の選択から。この声から始めるタスクの方式） |
+| 開始 | ボタンのクリック（ユーザー操作の内）で、`POST /live/voice`（フォーム `mode`）を呼び、`{"id"}` を得る。続けて `getUserMedia` でマイクを取る（許可のプロンプトは WebView2 の仕組み。実機で未確認）。失敗の理由（`unsupported`〔API が無い〕/ `denied` / `no_device` / `unavailable`）は、サーバーのセッションを `DELETE` で閉じたうえで、短い文言で出す |
+| 取り込み（`capture.ts`・`audio.ts`・`pcm-worklet.ts`） | 24 kHz の `AudioContext`（作れなければ既定の周波数）と AudioWorklet（同一オリジンの外部ファイル `/static/js/live-voice-worklet.js`。`blob:`・インラインは使わない。CSP の `script-src 'self'` に収まる）で音を取り、**16 bit PCM・24 kHz・モノラル・リトルエンディアン**にする（周波数が違うときは線形補間。ブロックの境目をまたいで状態を持ち越す）。約 100 ms ごとのチャンクにする |
+| 送信 | 各チャンクを `POST /live/voice/:id/audio`（`Content-Type: application/octet-stream`。1 回 1 MiB まで。204）で**同じオリジン**へ送る。**OpenAI へ直接は通信しない**（`connect-src 'self'` のまま。NFR-S19。アプリが OpenAI の Realtime へ中継する。FR-LV09） |
+| 表示 | `GET /live/voice/:id` を約 300 ms ごとにポーリングし（`seq` が変わったときだけ描き直す。`closed` の応答は常に処理する）、話している途中の文字（`partial`）・確定した発話（`heard`）・状態（`listening` / `speaking` / `closed`）・失敗の理由（`error_message`）を出す。`task_id` が入ったらライブ操作のパネル（`/live/panel` の HTMX のポーリング）が実行の様子を出す。声で始めたタスクの様子の表示は、HTMX の側が担う |
+| 失敗・終了 | 音声の送信がサーバーに断られた（404・409・503 など）ときは、失敗にする前に `GET /live/voice/:id` を**1 回だけ**取る。セッションが `closed` なら、そのサーバーが返した理由（`error_message`）を出す（送信の失敗の文より、サーバーが閉じた本当の理由が勝つ）。閉じていなければ、送信の失敗の文（problem+json の `detail`）を出して失敗にする。状態の取得（300 ms ごと）が 404 のときは、サーバーが閉じたセッションとして、固定の文「声の入力は終わっています。もう一度押してください。」で idle に戻る（未知のコードは見せない）。取得が 5 回続けて取れないときは失敗にする |
+| `DELETE` を呼ぶとき | 次の場合だけ `DELETE /live/voice/:id` を呼ぶ: ① 停止ボタン（明示の停止。マイクを止め、送り終えてから）② 要素がページから外れたとき（`disconnectedCallback`。ページの遷移・同意の取り消しによるカードの差し替え）③ **`pagehide`（ウィンドウの再読み込み・閉じる）。非同期の後始末を待てないため、`keepalive: true` の `fetch` で送る（同一オリジン・CSP の `connect-src 'self'` の内）。マイクはページと一緒に止まる** ④ 音声の送信・状態の取得に失敗して続けられなくなったとき（始めている間に止められたとき・マイクを開けなかったときの後始末を含む）。サーバーが閉じたと分かったとき（`state = closed`・404）は呼ばない。いずれも**実行中のタスクは止めない**（止めるのは停止ボタン・停止の言葉・キルスイッチ。FR-LV06）。ブラウザが落ちるなど `DELETE` が届かないときは、サーバーが 5 分の無音（`idle_timeout`）で閉じる |
+| 秘密 | 音声と文字起こしは、コンポーネントの中のメモリだけで持ち、`localStorage`・`console` に出さない。API キーはページに存在しない（ホストのプロセスの中だけ。NFR-S24） |
+
+- `fetch` は同じオリジンだけで、このコンポーネントの中に閉じる（呼び出し元がこの 1 つだけのため、共通の `lib/api.ts` は作らない。§6.1）。エラーは problem+json の `detail`（利用者向けの固定文）だけを読む（`code`・`reason` は読まない。理由ごとの文はサーバーが `detail` に入れる）。ホスト GUI のルーターは `X-Puppet-Remo` を要しない（API 仕様 §7 の冒頭）
+- ライブ操作のページの読み込みは、`layout` の `app.js` とは別のモジュール `live-voice.js`（`<remo-live-voice>` の定義）。声のカードが無いページでは何も起きない
+- 実機（Wails の WebView2）でのマイクの使用・許可・AudioWorklet の読み込みは未確認（§11）
+
 ## 7. セキュリティとスタイル
 
 - Cookie と認証トークンを JS から扱わない。識別はサーバーが WhoIs で行う（§2）
@@ -454,6 +474,7 @@ stateDiagram-v2
 - `Origin` が同一のオリジンでない状態変更は拒否される（ミドルウェア。NFR-S02）。フロントエンドは Origin を偽装できない前提で、何もしない
 - Templ は既定で出力を HTML エスケープする。`templ.Raw` と `templ.JSONString` 以外の生 HTML の埋め込みは禁止する
 - ライブ画面の表示は、サーバーがキャプチャから除外した自ウィンドウを含まない（承認ダイアログ・オーバーレイはビューアに写らない。NFR-S06）
+- **ブラウザの権限（`Permissions-Policy`。NFR-S24）**: ミドルウェアが全応答に付ける。ホスト GUI は `microphone=(self)`（声の `<remo-live-voice>` のため）、リモートは `microphone=(), camera=(), geolocation=()`。`/live/voice*` は GUI ルーターだけにあり、リモートルーターには作らない（404）。リモートの `/live` は声が使えない理由（`data-voice-reason="host_only"`）をサーバーで描く。tailnet の HTTP のページは非セキュアコンテキストで `getUserMedia` が使えないため、声の入口を作らない（FR-LV08。https 化は #314）
 
 ### 7.1 Content Security Policy（NFR-S19）
 
@@ -463,6 +484,7 @@ stateDiagram-v2
 Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
 ```
 
+- ライブ操作の声（#313）でも CSP は変えない: AudioWorklet のモジュールは同じオリジンの外部ファイル（`/static/js/live-voice-worklet.js`。`script-src 'self'`）、音声は同じオリジンの `fetch`（`connect-src 'self'`）で送る。`worker-src` は指定せず、`default-src 'self'` に従う（`AudioWorklet.addModule` は `script-src` に従う。実機の WebView2 での確認は §11）
 - **配置**: GUI ルーター・リモートルーターの両方で、ミドルウェア連鎖の**最初**に置く（`hostcheck` などが返すエラーページ、キルスイッチの 503 ページにも付くようにする）。HTML 以外（JSON、静的ファイル）に付いても害は無いため、HTML かどうかの判定はしない
 - `img-src ... data: blob:` はビューアの `canvas`（`createImageBitmap`）と小さなアイコンのため。`connect-src 'self'` は同一オリジンの `fetch`（HTMX・ポーリング）・WebSocket（`ws:`）を許可する
 - **待機ページ（`layout.RemoteNotice`。`Pending`・`Denied`・`Expired`・`RemoteError` の 4 種）だけが例外**。未登録デバイスには `/static/*` が 403 でスタイルを配信できないため、このページだけが最小のスタイルを**インラインの `<style>` 1 つ**（`layout.NoticeStyle`。固定の CSS）で持つ。CSP は `'unsafe-inline'` ではなく、その文字列の **SHA-256 ハッシュ**を `style-src` に置く: 待機ページを書くとき（ミドルウェアの拒否・ハンドラのエラーページ）に、応答のヘッダーを `middleware.NoticeCSPValue`（上の値との違いは `style-src` が `'self'` の代わりに `'sha256-…'` になる 1 か所だけ）に置き換える（`middleware.SetNoticeCSP`）。nonce にしないのは、CSS が固定でリクエストごとの生成が要らないため。ホスト GUI・ビューアなど他のページと、`<style>`・`style=` を禁止する規約（下の表）は変えない。待機ページは `/static` を参照しない（未登録デバイスからの `/static` へのアクセスを増やさない）。HTML の `<style>` と CSP ヘッダーのハッシュの整合は `webtest.AssertNoticeCSPCompliantHTML` が検査する
@@ -500,7 +522,7 @@ graph LR
     BIN -- "wails3 package" --> NSIS["NSIS インストーラ"]
 ```
 
-- esbuild: エントリーポイントは各 Web Component（`screen-viewer`）と `src/app/` の 2 ファイル。出力形式は下記。本番は minify、開発は sourcemap
+- esbuild: エントリーポイントは各 Web Component（`screen-viewer`、`live-voice`〔`<remo-live-voice>`。#313〕）と `src/app/` の 2 ファイル、AudioWorklet のプロセッサ（`live-voice/pcm-worklet.ts` → `dist/js/live-voice-worklet.js`。`AudioWorkletGlobalScope` で動くため、ほかのバンドルと別の自己完結の出力）。出力形式は下記。本番は minify、開発は sourcemap
 - Tailwind CLI: `src/css/app.css` → `dist/css/app.css`（minify）。Templ のファイルをコンテンツとして走査する。デザインガイドのトークンはここで定義する（§8.4）
 - フォント: `scripts/copy-fonts.mjs` が `@fontsource-variable/*` の woff2 を `dist/fonts/` に置き（Noto Sans JP の日本語の断片は JIS X 0208 の字だけにサブセット化して書き出す。§8.5）、`src/css/fonts.generated.css`（`app.css` が `@import` する）を生成する（Tailwind より前に実行する）
 - HTMX: `htmx.min.js`、`response-targets`、`sse` を `dist/js/` にコピーする（HTMX の拡張は別パッケージ）。**版の固定の手順**: 実装の着手時に `bun add htmx.org@2 htmx-ext-response-targets@2 htmx-ext-sse@2` で最新の 2.x を入れ、`bun.lock` をコミットして固定する。以降の更新は意図的に行い、E2E の CSP 違反の検査（§7.1）を通す
@@ -723,7 +745,7 @@ Ousiass 共通ガイド（brand-guide）に収載の無い 2 つの部品の寸�
 |---------|------|---------|
 | Go ハンドラ（GUI・リモート） | `httptest` + HTML アサーション | ページルートの `HX-Request` 分岐（フルページに `<html>` が有る / フラグメントに無い）、アクションルートが常にフラグメント、ステータスコード、`/api/v1` が JSON、ミドルウェアの拒否（Host / Origin / ヘッダー / 未登録 / キルスイッチ）、エラーのフラグメントの `data-error-code`、**すべての HTML レスポンス（エラーページ・キルスイッチの 503 を含む）に §7.1 の CSP ヘッダーが付くこと** |
 | Templ | Go のテストで `Render()` → HTML 文字列のアサーション | **状態駆動レンダリング**: 権限・状態ごとに、押せないボタンが**描画されていない**こと（`CanRevoke = false` なら強制剥奪のボタンが HTML に無い）。キルスイッチ中は操作系が無い。**CSP 適合**: 描画した HTML に、`src` の無い `<script>`、`<style>`、`style=` 属性、`on*` 属性、`hx-on` 系の属性、`js:` 接頭辞、`hx-trigger` の `[...]` フィルターが無いこと |
-| Lit（`<remo-screen-viewer>`・`lib/ws.ts`・`lib/logger.ts`。#63・#64） | `@open-wc/testing` + `@web/test-runner`（ヘッドレス Chromium。`bun run test`） | タイルの描画（偽の WebSocket から画像を流す）、座標変換、連番の古いフレームの破棄、キーフレームでの置換、`lease.mine` による入力の有効・無効（`readonly` 属性が付いたままでも、`mine: true` の `lease` で入力が送られること）、フォーカスを失ったときの `up` 送信、再接続の方針（再接続しない閉じコード）、`remo:lease-changed` の発火 |
+| Lit（`<remo-screen-viewer>`・`<remo-live-voice>`〔#313。音声の変換 `audio.ts`〔16 bit PCM・24 kHz・リトルエンディアン・クリップ・線形補間の持ち越し〕、`capture.ts` は偽の取り込みに差し替え、`/live/voice*` は偽の `fetch`〕・`lib/ws.ts`・`lib/logger.ts`。#63・#64） | `@open-wc/testing` + `@web/test-runner`（ヘッドレス Chromium。`bun run test`） | タイルの描画（偽の WebSocket から画像を流す）、座標変換、連番の古いフレームの破棄、キーフレームでの置換、`lease.mine` による入力の有効・無効（`readonly` 属性が付いたままでも、`mine: true` の `lease` で入力が送られること）、フォーカスを失ったときの `up` 送信、再接続の方針（再接続しない閉じコード）、`remo:lease-changed` の発火 |
 | E2E（#64） | Playwright（Chromium のみ。Linux の GitHub ランナー（`ubuntu-latest`）。`bun run e2e`） | **偽の `platform` と偽の tailnet（`Watcher` / `WhoIs` / `Listener` のテスト用実装）で起動したテスト専用のサーバー**（ビルドタグ `e2e`。本番のバイナリには含めない）に対して、リモートの Web UI を操作する: 未登録デバイスの待機ページ → ホスト側で許可 → ビューアの表示 → 操作権の取得 → クリックが偽の injector に届く（座標とボタンを検査）→ 強制剥奪 → キルスイッチ（ビューアの停止と、再読み込みの 503）。登録済みデバイスは許可なしでビューアが開く。**全ページ**（テストごとの全ナビゲーション）で CSP 違反が 0 件であること: `securitypolicyviolation` イベントと、Content Security Policy に触れるコンソールのエラーの両方を失敗とする（§7.1。監視が壊れていないことは、インラインのスクリプトを足して検出されることを確かめるテストで担保する） |
 | GUI ルーターの E2E | `httptest` で足りる範囲に限る | Wails のウィンドウ自体（トレイ、承認ダイアログのウィンドウ、オーバーレイ）の動作は実機スモーク（コンポーネント設計 §10） |
 
@@ -745,6 +767,7 @@ Ousiass 共通ガイド（brand-guide）に収載の無い 2 つの部品の寸�
 | 要件 | 担当 |
 |------|------|
 | FR-W10〜W14（ウィンドウの一覧・グループ表示・停止と再開。#157。実機未確認） | `organisms/window_picker.templ`、`<remo-screen-viewer>` の `target` バナー（§6.2）、`handler/remote`（`GET /viewer/windows`・`POST /viewer/target`）、`internal/ws`（`target.go`） |
+| FR-LV08〜LV12・FR-H14・FR-W15（ライブ操作の画面と声。#313） | `pages`（`live.templ`。ホスト GUI は声のカードつき、リモートは `RemoteLive` で `data-voice-reason="host_only"`）、`organisms`（`live.templ`: 開始・追加の指示・停止・パネル・声のカード）、`liveview`（両ハンドラが共有する写しと失敗の文言）、`handler/gui`（`live.go`）、`handler/remote`（`live.go`）、`<remo-live-voice>`（§6.5。ホスト GUI だけ）、`middleware`（`permissions.go`。`Permissions-Policy`） |
 | FR-W01〜W09（Web UI） | `pages/remote`、`organisms/remote`、`<remo-screen-viewer>`、`handler/remote` |
 | FR-H02〜H11（ホスト GUI） | `pages/gui`、`organisms/gui`、`handler/gui`（`GET /poll`）。M1 のダッシュボードは状態表示・キルスイッチ・接続要求・クライアント管理まで。GUI の強制剥奪ボタンは M2 で実装した（`organisms.LeasePanelBody` の `CanRevoke`。`POST /lease/revoke`）。実行中のエージェントタスクのパネルと中断ボタンは M4 で実装した（`organisms.RunningTasksPanel`・`organisms.TaskStatus`。`POST /tasks/{id}/cancel`。`GET /poll` の `rev_tasks`）。タスク画面（`/tasks`・`/tasks/{id}`。FR-H10）は `pages.Tasks` / `TaskDetail`・`organisms.TaskList` / `TaskDetail` |
 | FR-G25〜G40（ChatGPT のプラン経路・Codex 経路の GUI。#49・#247） | `organisms`（ChatGPT のカード `#chatgpt-card`・Codex 経由のカード `#codex-card`・接続方式の選択・確認モーダル 3 種〔API キーへの切り替え、公式の解除、Codex のサインアウト〕・初回の確認）、`handler/gui`（`/agent/chatgpt/*`・`/agent/codex/*`・`/agent/connection*`）、`GET /poll`（`rev_chatgpt`・`rev_codex`）。リモートの UI には作らない |
@@ -755,7 +778,7 @@ Ousiass 共通ガイド（brand-guide）に収載の無い 2 つの部品の寸�
 | NFR-S02・S03（Host / Origin、カスタムヘッダー） | `middleware`、`layout` の `hx-headers` |
 | NFR-S06（自己保護） | ビューアに自ウィンドウが写らない（キャプチャ除外）。GUI に AI の入力が届かない（InputGuard） |
 | NFR-P02（表示遅延） | ビューアの描画方式（§6.2）、`lib/ws.ts` |
-| NFR-S19（CSP） | `middleware/csp`、`layout`（外部スクリプトのみ）、`static/src/app/htmx-config.ts`、§7.1 の規約を検査する Templ・ハンドラ・E2E のテスト |
+| NFR-S19（CSP）・NFR-S24（`Permissions-Policy`。#313） | `middleware/csp`、`middleware/permissions`（`PermissionsPolicy`。GUI は `microphone=(self)`、リモートは `microphone=(), camera=(), geolocation=()`）、`layout`（外部スクリプトのみ）、`static/src/app/htmx-config.ts`、§7.1 の規約を検査する Templ・ハンドラ・E2E のテスト |
 
 ## 11. 実機で検証する事項
 
@@ -768,6 +791,7 @@ Ousiass 共通ガイド（brand-guide）に収載の無い 2 つの部品の寸�
 | GUI の WebView でのクリップボード（§7） | トークンのコピーボタンで `navigator.clipboard.writeText` がクリック内で成功すること。失敗したときにフォールバック（全選択 + Ctrl+C の案内）が表示されること |
 | ブラウザでの WebSocket と CSP（§7.1） | `connect-src 'self'` が、利用するブラウザ（Chromium 系、Firefox、Safari）で同一オリジンの `ws://<tailnet IP>:<port>/ws/screen` を許可すること（Web UI は `ws:`。tailnet の通信は WireGuard で暗号化されるため `wss:` は使わない） |
 | GUI の `GET /poll`（§5.3）の WebView での更新 | ダッシュボード・接続要求のページを開いたまま、tailnet 側から接続要求を作る・キルスイッチを発動する・セッションを張る操作を行い、約 3 秒以内に一覧・バッジ・ヘッダー・パネルが再読み込みなしで更新されること。入力中の許可フォーム（表示名・チェックボックス）がポーリングで消えないこと。**決定済み**: Wails v3.0.0 の Windows の AssetServer は応答を本文の完了までバッファし、`http.Flusher` を持たないため（`internal/assetserver/webview/responsewriter_windows.go` で確認）、SSE（`GET /events`）は WebView に届かない。ポーリングを採用した（`docs/operations/smoke-windows.md` §4.3 W3） |
+| ライブ操作の声（#313。§6.5・FR-LV08〜LV12。**Windows 実機未確認**。[実機スモーク](../operations/smoke-windows.md)「ライブ操作」） | Wails の WebView2 で、声のカードの開始ボタンから `getUserMedia` が動き（許可のプロンプト・許可の記憶・Windows のマイクのプライバシー設定）、`Permissions-Policy: microphone=(self)` で許可されること。AudioWorklet（`/static/js/live-voice-worklet.js`）が Wails の GUI オリジンで CSP 違反なく読み込めること。100 ms ごとの `POST /live/voice/:id/audio` と 300 ms ごとの `GET /live/voice/:id` が WebView 内で詰まらないこと。tailnet のブラウザの `/live` に声のカードが出ず、`data-voice-reason="host_only"` の理由が出ること |
 
 ## 12. M1 実装での差分
 
@@ -882,3 +906,4 @@ M1 はホスト GUI（GUI ルーター）だけを作る。本書にあって M1
 | 1.91 | 2026-12-08 | ダークのロックアップ・シンボル（`lockup-dark.svg`・`symbol-dark.svg`）の全面の地の板 `#050505` を取り除き、背景を透明にした（#301）。ガラスのヘッダーの上でロゴの周りに四角い板が見えていた。ロゴの形・色（プリズムを含む）・ライトの素材・forced-colors のマスクは変えない |
 | 1.92 | 2026-12-14 | スクロールバー（B1・B2。#218）: 待機ページの `layout.NoticeStyle` に、`app.css` と同じ形のスクロールバーと `--mute` を足した（「承認済みの逸脱」はフォントだけのまま。§8.4 の B の行も追記）。タイポグラフィ（T1・T5。#219）: `app_form.templ`・`viewer_lease_panel.templ`・`agent.templ`・`settings.templ` の直書きの識別子を `<code>` で包み、再発防止に `TestHardcodedIdentifiersInSentencesAreWrapped` を追加（#217 の段に続く規約）。`FormField` の `hint` は対象外 | #218・#219 |
 | 1.93 | 2026-12-14 | ダーク指摘の残りの形・文字・進捗バーを直した（§8.4）: ナビ項目・ハンバーガー・モーダルとアラートの × ・秘密入力の表示切り替えをピル（`rounded-full`）に、ライブ画面ビューアの状態バナーの角を `--r-card`（16）・小ボタンをピル（`--r-full`）にした（#295。ロゴの切り替え 360px は承認済みの逸脱のまま）。入力・選択・複数行の入力欄は 640px 未満で 16px（`max-sm:text-base`。iOS の自動拡大を防ぐ）、ChatGPT「使用中」の行は Regular にした（#294）。エンジン取得の `<progress>` を `app.css` で高さ 6px・トラック `--accent-soft`・充填 `--accent`（forced-colors は `Highlight`）にした（#296）。待機ページのスクロールバーは #218 で対応済みで、#291 の「ライトを変えないための逸脱」の段落（#294・#295・#296・#300）は、すべて解消したので削除した（#300） | #294・#295・#296・#300 |
+| 1.94 | 2026-12-16 | ライブ操作の声（#313）: Lit を 2 つに（`<remo-screen-viewer>` と、ホスト GUI だけの `<remo-live-voice>`。§1.2・§2・§6.1・§6.5）、ディレクトリ構成（`handler/{gui,remote}` の live、`components/live-voice/`、`middleware/permissions`）、§7 の `Permissions-Policy`、§7.1 の CSP は変えない旨（AudioWorklet は同一オリジンの外部ファイル）、§8.1 の esbuild のエントリー、§9 のテスト、§10 のトレース、§11 の実機の確認項目 | #313 |

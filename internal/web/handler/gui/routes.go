@@ -23,6 +23,10 @@ func (h *Handler) Register(r gin.IRoutes) {
 	r.GET("/audit/:id", h.AuditDetail)
 	r.GET("/audit/:id/thumbnail", h.AuditThumbnail)
 	// エージェントのタスク（M4。FR-H10）。GUI ルーターだけにある
+	// ライブ操作（#313。FR-LV01〜LV11）。声のルート（/live/voice*）はこの GUI ルーターだけにあり、リモートのルーターには作らない（FR-LV08）
+	r.GET("/live", h.Live)
+	r.GET("/live/panel", h.LivePanel)
+	r.GET("/live/voice/:id", h.PollVoice)
 	r.GET("/tasks", h.Tasks)
 	r.GET("/tasks/:id", h.TaskDetail)
 	r.GET("/clients", h.Clients)
@@ -93,6 +97,15 @@ func (h *Handler) Register(r gin.IRoutes) {
 	// タスクの中断（M4。FR-H02・H10）。ホスト所有者の中断のボタン。破壊的なので確認モーダルを経る
 	r.GET("/tasks/:id/cancel/confirm", h.ConfirmCancelTask)
 	r.POST("/tasks/:id/cancel", h.CancelTask)
+
+	// ライブ操作の開始・追加・停止と、声の同意・入力（#313）
+	r.POST("/live/start", h.StartLive)
+	r.POST("/live/say", h.SayLive)
+	r.POST("/live/stop", h.StopLive)
+	r.PUT("/live/voice/consent", h.SetVoiceConsent)
+	r.POST("/live/voice", h.StartVoice)
+	r.POST("/live/voice/:id/audio", h.AppendVoice)
+	r.DELETE("/live/voice/:id", h.StopVoice)
 
 	// キルスイッチ・設定
 	r.POST("/killswitch/trigger", h.TriggerKillSwitch)

@@ -92,9 +92,14 @@ func (h *Handler) fail(c *gin.Context, err error) {
 // 背面に隠れないように、応答にモーダルを閉じる OOB（organisms.ModalClear）を添える。GET には添えない: 確認モーダル自体の取得は失敗しても
 // #modal-root が空で閉じる意味がなく、remo:lease-changed の GET /viewer/lease の失敗で、開いている強制剥奪のモーダルを閉じてしまうため。
 func (h *Handler) failMessage(c *gin.Context, status int, code, message string) {
+	h.failAlert(c, status, atoms.AlertProps{Tone: atoms.AlertDanger, Code: code, Heading: "エラー", Message: message, Dismissible: true})
+}
+
+// failAlert は組み立て済みのアラート（data-error-reason 付きなど）で failMessage と同じ形に返す。
+func (h *Handler) failAlert(c *gin.Context, status int, alert atoms.AlertProps) {
 	c.Header("HX-Retarget", "#alert-root")
 	c.Header("HX-Reswap", "innerHTML")
-	comps := []templ.Component{atoms.Alert(atoms.AlertProps{Tone: atoms.AlertDanger, Code: code, Heading: "エラー", Message: message, Dismissible: true})}
+	comps := []templ.Component{atoms.Alert(alert)}
 	if c.Request.Method != http.MethodGet {
 		comps = append(comps, organisms.ModalClear())
 	}

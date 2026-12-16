@@ -144,7 +144,7 @@ func (m *Model) begin(ctx context.Context, in openai.StepInput) (*task, error) {
 	var th protocol.ThreadStartResult
 	if err := se.Call(ctx, protocol.MethodThreadStart, protocol.ThreadStartParams{
 		Model: in.Model, Ephemeral: true, BaseInstructions: &instructions, Cwd: m.cfg.WorkDir,
-		Sandbox: protocol.SandboxReadOnly, ApprovalPolicy: protocol.ApprovalNever, DynamicTools: []protocol.DynamicToolSpec{DesktopToolSpec()},
+		Sandbox: protocol.SandboxReadOnly, ApprovalPolicy: protocol.ApprovalNever, DynamicTools: []protocol.DynamicToolSpec{DesktopToolSpecFor(in.Live)},
 	}, &th); err != nil {
 		return nil, callError(ctx, se, "thread/start", err)
 	}

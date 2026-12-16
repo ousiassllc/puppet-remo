@@ -7,10 +7,11 @@ import (
 
 // Remote はリモートの Web UI（ビューア）のページの外枠。
 //
-// スクリプトは外部ファイルだけ（CSP: NFR-S19）。読み込み順は htmx → htmx-config（classic）→ 拡張 → app・screen-viewer（module）。
+// スクリプトは外部ファイルだけ（CSP: NFR-S19）。読み込み順は htmx → htmx-config（classic）→ 拡張 → app・screen-viewer（module。ビューアのページだけ）。
 // <body hx-headers> が全リクエストに X-Puppet-Remo: 1 を付ける（NFR-S03）。X-Viewer-Id は #viewer-root が付ける。
+// active はヘッダーのナビで強調するページ（organisms.RemoteNav*）。
 // ホスト GUI と違って /poll は無く、状態の更新は <remo-screen-viewer> の remo:lease-changed が起こす（frontend.md §5.3・§6.2）。
-templ Remote(title string) {
+templ Remote(title, active string) {
 	<!DOCTYPE html>
 	<html lang="ja">
 		<head>
@@ -23,7 +24,9 @@ templ Remote(title string) {
 			<script src="/static/js/htmx-config.js"></script>
 			<script src="/static/js/response-targets.min.js"></script>
 			<script type="module" src="/static/js/app.js"></script>
-			<script type="module" src="/static/js/screen-viewer.js"></script>
+			if active == organisms.RemoteNavViewer {
+				<script type="module" src="/static/js/screen-viewer.js"></script>
+			}
 		</head>
 		<body
 			class="min-h-screen bg-page text-ink antialiased"
@@ -33,6 +36,7 @@ templ Remote(title string) {
 			@pageGlow()
 			<header class="relative flex h-14 items-center border-b border-border bg-bone px-4 text-sm text-ink md:px-6 dark:glass">
 				@atoms.Lockup()
+				@organisms.RemoteNav(active)
 			</header>
 			<div class="relative mx-auto max-w-7xl space-y-4 p-4 md:p-6">
 				@organisms.AlertRoot("")

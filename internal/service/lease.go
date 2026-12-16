@@ -17,6 +17,7 @@ import (
 //
 // 保持者種別は mcp・web・agent（M4。agent は Actor{Kind: agent, ClientID: 依頼したクライアント, SessionID: task_id}。FR-L08）。
 // 承認モードは agent にも、依頼したクライアント（ClientID）の設定で mcp と同じに適用する（FR-L07）。
+// ホスト GUI からのライブ操作（#313）のタスクは Actor.HostOwned で、ClientID を持たず、ホスト所有者がその場にいることを承認の代わりにする。
 // 解放はアイドルタイマー・キルスイッチ・明示解放・切断・強制剥奪（Revoke）。
 // LeaseConfig に Approval と Clients があるとき（M3。FR-L07）、Acquire はクライアントの承認モードに従い、承認が要るなら
 // idle → pending_approval にして、ロックを手放してから Approval.Request でホストの結果を待つ（最大 60 秒）。
@@ -392,10 +393,15 @@ type approvalNeed struct {
 }
 
 // approvalNeeds は who の取得に承認が要るかを、クライアントの承認モードと approved_at から決める（FR-L07）。
-// 承認を適用しない構成、保持者になれない who（machine が ErrInvalidArgument にする）は要らない。
+// 承認を適用しない構成、保持者になれない who（machine が ErrInvalidArgument にする）、ホスト所有のエージェントのタスク（HostOwned）は要らない。
 // クライアントが読めない（未登録・削除済み・読み取りの失敗）ときは取得させない（fail closed）。
 func (m *leaseManager) approvalNeeds(ctx context.Context, who domain.Actor) (approvalNeed, error) {
 	if m.approval == nil || !who.Kind.CanHoldLease() || who.SessionID == "" {
+		return approvalNeed{}, nil
+	}
+	if who.HostOwned {
+		// ホスト所有者がホスト GUI で指示したエージェントのタスク（ライブ操作。#313）は、その場にいるホスト所有者が承認の代わり。
+		// クライアントの承認モード・クールダウンは対象外（ClientID が無い）。
 		return approvalNeed{}, nil
 	}
 	if who.ClientID == "" {

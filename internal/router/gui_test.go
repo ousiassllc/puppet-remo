@@ -82,6 +82,10 @@ func TestEveryResponseCarriesCSP(t *testing.T) {
 		{http.MethodPost, "/lease/revoke", []string{"HX-Request", "true"}},
 		{http.MethodGet, "/lease/revoke/confirm", []string{"HX-Request", "true"}},
 		{http.MethodGet, "/tasks", nil},
+		{http.MethodGet, "/live", nil},
+		{http.MethodGet, "/live/panel", []string{"HX-Request", "true"}},
+		{http.MethodPost, "/live/start", []string{"HX-Request", "true"}},
+		{http.MethodGet, "/live/voice/nope", nil},
 		{http.MethodGet, "/tasks/unknown", nil},
 		{http.MethodPost, "/tasks/unknown/cancel", []string{"HX-Request", "true"}},
 		{http.MethodGet, "/tasks/unknown/cancel/confirm", []string{"HX-Request", "true"}},
@@ -360,4 +364,99 @@ func doBody(h http.Handler, method, target, body string) *httptest.ResponseRecor
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
+}
+
+// ホスト GUI だけが声のルートを持つ（リモートのルーターには無い。FR-LV08）。
+func TestGUIServesTheVoiceRoutes(t *testing.T) {
+	h, f := newGUI(t)
+	if rec := do(h, http.MethodGet, "/live"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<remo-live-voice") {
+		t.Fatalf("GET /live = %d, want the page with the voice card", rec.Code)
+	}
+	// POST /live/voice（フォームの mode）→ id → 音声 204 → poll → DELETE 204。
+	req := httptest.NewRequest(http.MethodPost, "/live/voice", strings.NewReader("mode=act"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"id":"voice-1"`) {
+		t.Fatalf("POST /live/voice = %d %s", rec.Code, rec.Body.String())
+	}
+	audio := httptest.NewRequest(http.MethodPost, "/live/voice/voice-1/audio", strings.NewReader("\x01\x00"))
+	audio.Header.Set("Content-Type", "application/octet-stream")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, audio)
+	if rec.Code != http.StatusNoContent || len(f.LiveVoice.Audio) != 1 {
+		t.Errorf("POST audio = %d (chunks %d), want 204", rec.Code, len(f.LiveVoice.Audio))
+	}
+	if rec := do(h, http.MethodGet, "/live/voice/voice-1"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"listening"`) {
+		t.Errorf("GET /live/voice/voice-1 = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := do(h, http.MethodDelete, "/live/voice/voice-1"); rec.Code != http.StatusNoContent {
+		t.Errorf("DELETE /live/voice/voice-1 = %d, want 204", rec.Code)
+	}
+	consent := httptest.NewRequest(http.MethodPut, "/live/voice/consent", strings.NewReader("consent=on"))
+	consent.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, consent)
+	if rec.Code != http.StatusOK || len(f.LiveVoiceSettings.Calls) != 1 {
+		t.Errorf("PUT /live/voice/consent = %d (calls %v), want 200", rec.Code, f.LiveVoiceSettings.Calls)
+	}
+}
+
+// ホスト GUI の応答（静的ファイル・404 を含む）は、自分のオリジンのマイクだけを許す。
+func TestEveryGUIResponseAllowsOnlyItsOwnMicrophone(t *testing.T) {
+	h, _ := newGUI(t)
+	for _, p := range []string{"/", "/live", "/static/js/app.js", "/static/missing.js", "/nope"} {
+		if got := do(h, http.MethodGet, p).Header().Get("Permissions-Policy"); got != middleware.PermissionsPolicyGUI {
+			t.Errorf("GET %s: Permissions-Policy = %q, want %q", p, got, middleware.PermissionsPolicyGUI)
+		}
+	}
+}
+
+// 音声の本文は 1 MiB まで: ルーターの本文の上限（GUIMaxBodyBytes）も同じ値なので、ちょうどの大きさは通り、超えると 413。
+func TestGUIVoiceAudioBodyLimit(t *testing.T) {
+	h, _ := newGUI(t)
+	start := httptest.NewRequest(http.MethodPost, "/live/voice", strings.NewReader("mode=act"))
+	start.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	h.ServeHTTP(httptest.NewRecorder(), start)
+	for size, want := range map[int]int{router.GUIMaxBodyBytes: http.StatusNoContent, router.GUIMaxBodyBytes + 1: http.StatusRequestEntityTooLarge} {
+		req := httptest.NewRequest(http.MethodPost, "/live/voice/voice-1/audio", strings.NewReader(strings.Repeat("a", size)))
+		req.Header.Set("Content-Type", "application/octet-stream")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("audio of %d bytes = %d, want %d", size, rec.Code, want)
+		}
+		// 上限超過の 413 は、ハンドラの前の LimitBody が返す text/plain（problem+json ではない）。
+		if want == http.StatusRequestEntityTooLarge && !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/plain") {
+			t.Errorf("413 Content-Type = %q, want text/plain", rec.Header().Get("Content-Type"))
+		}
+	}
+}
+
+// 知らない・閉じた声のセッションへの GET・音声の POST は、ルーターを通しても 404 の problem+json（サービスの service.ErrNotFound を、本物と同じ形で包んだ偽物で）。
+func TestGUIUnknownVoiceSessionIs404ProblemJSON(t *testing.T) {
+	h, f := newGUI(t)
+	start := httptest.NewRequest(http.MethodPost, "/live/voice", strings.NewReader("mode=act"))
+	start.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	h.ServeHTTP(httptest.NewRecorder(), start)
+	for _, tc := range []struct{ method, path, contentType string }{
+		{http.MethodGet, "/live/voice/gone", ""},
+		{http.MethodPost, "/live/voice/gone/audio", "application/octet-stream"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader("ab"))
+		if tc.contentType != "" {
+			req.Header.Set("Content-Type", tc.contentType)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound || rec.Header().Get("Content-Type") != "application/problem+json" {
+			t.Errorf("%s %s = %d %q, want 404 application/problem+json\n%s", tc.method, tc.path, rec.Code, rec.Header().Get("Content-Type"), rec.Body)
+		}
+		if body := rec.Body.String(); !strings.Contains(body, `"code":"not_found"`) || strings.Contains(body, "1〜10000") {
+			t.Errorf("%s %s body = %s", tc.method, tc.path, body)
+		}
+	}
+	if len(f.LiveVoice.Audio) != 0 {
+		t.Error("audio for an unknown session must not be accepted")
+	}
 }

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, devices } from "@playwright/test";
-import { controlPort, remotePort, remoteURL } from "./e2e/env";
+import { controlPort, guiPort, remotePort, remoteURL } from "./e2e/env";
 
 const staticDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(staticDir, "..");
@@ -24,12 +24,13 @@ export default defineConfig({
     trace: "retain-on-failure",
     // headless の Chromium は既定でスクロールバーを隠す（--hide-scrollbars）。本番（WebView2・ブラウザ）は 8px のバーが出る
     // （app.css のスクロールバー。リモートビューアの画面は除く）ので、E2E もバーを出した状態で走らせる（座標のずれの検出のため）。
-    launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] },
+    // 声の画面（ホスト GUI。#313）は、ブラウザの偽のマイク（ビープ音）と許可ダイアログの自動許可で動かす。実際のマイク・OpenAI は使わない。
+    launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"], args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] },
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: {
     // 一度ビルドしてから実行する（`go run` は SIGTERM を子へ渡さず、一時ディレクトリが残るため）。
-    command: `go build -tags e2e -o ${JSON.stringify(serverBin)} ./cmd/puppet-remo-e2e && ${JSON.stringify(serverBin)} -port ${remotePort} -control 127.0.0.1:${controlPort}`,
+    command: `go build -tags e2e -o ${JSON.stringify(serverBin)} ./cmd/puppet-remo-e2e && ${JSON.stringify(serverBin)} -port ${remotePort} -control 127.0.0.1:${controlPort} -gui 127.0.0.1:${guiPort}`,
     cwd: repoRoot,
     env: { PUPPET_REMO_STATIC_DIR: path.join(staticDir, "dist") },
     url: `http://127.0.0.1:${controlPort}/ready`,

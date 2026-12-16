@@ -175,13 +175,20 @@ func (h *History) LatestScreenshot() []byte {
 	return nil
 }
 
-// InitialRequest は最初のユーザーメッセージの文（改行 2 つでつなぐ）と画像（保持枚数を超えて捨てていれば nil）。
-// app-server に会話を持たせる Model（Codex）が最初のターンを組み立てるのに使う。
+// InitialRequest は最初のユーザーメッセージの文（改行 2 つでつなぐ。直後に続く AddUserNote の文（ライブ操作のオーナーの指示）も足す）と
+// 画像（保持枚数を超えて捨てていれば nil）。app-server に会話を持たせる Model（Codex）が最初のターンを組み立てるのに使う。
 func (h *History) InitialRequest() (text string, shot []byte) {
 	if len(h.items) == 0 || h.items[0].kind != kindUser {
 		return "", nil
 	}
-	return strings.Join(h.items[0].texts, "\n\n"), h.items[0].shot
+	texts := h.items[0].texts
+	for _, it := range h.items[1:] {
+		if it.kind != kindUserNote {
+			break
+		}
+		texts = append(texts[:len(texts):len(texts)], it.texts...)
+	}
+	return strings.Join(texts, "\n\n"), h.items[0].shot
 }
 
 // FunctionOutput は callID の function_call_output（AddFunctionOutput の値）。無ければ false。
@@ -194,11 +201,18 @@ func (h *History) FunctionOutput(callID string) (string, bool) {
 	return "", false
 }
 
-// LatestUserImage は最後の AddUserImage の画像と文（無ければ nil と空）。
+// LatestUserImage は最後の AddUserImage の画像と文（無ければ nil と空）。その直後に続く AddUserNote の文（ライブ操作のオーナーの指示）も文に足す。
 func (h *History) LatestUserImage() (shot []byte, note string) {
 	for i := len(h.items) - 1; i >= 0; i-- {
 		if it := &h.items[i]; it.kind == kindUserImage {
-			return it.shot, strings.Join(it.texts, "\n\n")
+			texts := it.texts
+			for _, n := range h.items[i+1:] {
+				if n.kind != kindUserNote {
+					break
+				}
+				texts = append(texts[:len(texts):len(texts)], n.texts...)
+			}
+			return it.shot, strings.Join(texts, "\n\n")
 		}
 	}
 	return nil, ""
@@ -295,4 +309,15 @@ var placeholderOutput = json.RawMessage(`"` + OmittedScreenshot + `"`)
 
 func pngDataURL(png []byte) string {
 	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
+}
+
+// UserNotes は AddUserNote で足した文を、足した順に返す（テスト・診断が、モデルに渡ったオーナーの指示（ライブ操作。#313）を確かめるのに使う）。
+func (h *History) UserNotes() []string {
+	var out []string
+	for i := range h.items {
+		if h.items[i].kind == kindUserNote {
+			out = append(out, h.items[i].texts...)
+		}
+	}
+	return out
 }

@@ -10,6 +10,8 @@ import (
 	"github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/packages/param"
 	"github.com/openai/openai-go/v3/responses"
+
+	"github.com/ousiassllc/puppet-remo/internal/domain"
 )
 
 // DefaultTimeout は 1 ステップ（Responses API 呼び出し 1 回）のタイムアウト（NFR-S16）。
@@ -86,10 +88,11 @@ func (c *client) Step(ctx context.Context, in StepInput) (StepOutput, error) {
 		}
 		return StepOutput{}, newRequestError(err, key)
 	}
-	return parseResponse(res)
+	return parseResponse(res, in.Live)
 }
 
-// params は要求を組み立てる。store: false 固定、previous_response_id なし（FR-G24）、ツールは GA の computer。
+// params は要求を組み立てる。store: false 固定、previous_response_id なし（FR-G24）、ツールは GA の computer
+// （ライブ操作（#313）では、加えて平らな関数 annotate と、act なら confirm_with_owner）。
 func (c *client) params(in StepInput, input responses.ResponseInputParam) responses.ResponseNewParams {
 	p := responses.ResponseNewParams{
 		Model: in.Model,
@@ -97,14 +100,37 @@ func (c *client) params(in StepInput, input responses.ResponseInputParam) respon
 		Store: param.NewOpt(false),
 		Tools: []responses.ToolUnionParam{{OfComputer: &responses.ComputerToolParam{}}},
 	}
+	if in.Live != "" {
+		p.Tools = append(p.Tools, liveFunctionTools(in.Live)...)
+	}
 	for _, inc := range c.cfg.Include {
 		p.Include = append(p.Include, responses.ResponseIncludable(inc))
 	}
 	return p
 }
 
+// liveFunctionTools は API キーの経路のライブ操作で computer ツールに足す平らな関数（annotate、act なら confirm_with_owner）。
+// 入力の操作は computer ツールが担うので、LiveTools のうちそれ以外（screenshot・入力の関数）は足さない。
+func liveFunctionTools(mode domain.LiveMode) []responses.ToolUnionParam {
+	var out []responses.ToolUnionParam
+	for _, t := range LiveTools(mode) {
+		if !liveFunctionName(t.Name) {
+			continue
+		}
+		fn := responses.ToolParamOfFunction(t.Name, t.Parameters, false)
+		fn.OfFunction.Description = param.NewOpt(t.Description)
+		out = append(out, fn)
+	}
+	return out
+}
+
+// liveFunctionName は API キーの経路で平らな関数として扱う名前か（annotate・confirm_with_owner）。
+func liveFunctionName(name string) bool { return name == AnnotateToolName || name == ConfirmToolName }
+
 // parseResponse は応答を StepOutput へ写す。出力アイテムは原文のまま（OutputItem.Raw）。
-func parseResponse(res *responses.Response) (StepOutput, error) {
+// live が空でなければ（ライブ操作）、function_call の annotate・confirm_with_owner（guide は annotate だけ）を Calls に写す。
+// それ以外の名前の function_call は domain.ErrUnsupportedAction。live が空の応答の function_call は読まない（関数は渡していない）。
+func parseResponse(res *responses.Response, live domain.LiveMode) (StepOutput, error) {
 	switch res.Status {
 	case responses.ResponseStatusFailed, responses.ResponseStatusCancelled, responses.ResponseStatusIncomplete:
 		return StepOutput{}, fmt.Errorf("openai: response %s: %s", res.Status, responseProblem(res))
@@ -123,6 +149,22 @@ func parseResponse(res *responses.Response) (StepOutput, error) {
 			}
 			c := item.AsComputerCall()
 			call = &c
+		case "function_call":
+			if live == "" {
+				continue
+			}
+			fc := item.AsFunctionCall()
+			if fc.CallID == "" {
+				return StepOutput{}, errors.New("openai: function_call without call_id")
+			}
+			if !liveFunctionAllowed(live, fc.Name) {
+				return StepOutput{}, unsupported("function_call", "unknown function")
+			}
+			op, err := ParseDesktopCall(fc.Name, []byte(fc.Arguments))
+			if err != nil {
+				return StepOutput{}, err
+			}
+			out.Calls = append(out.Calls, ToolCall{CallID: fc.CallID, Name: fc.Name, Op: op})
 		case "message":
 			for _, part := range item.Content {
 				switch part.Type {
@@ -135,6 +177,9 @@ func parseResponse(res *responses.Response) (StepOutput, error) {
 		}
 	}
 	if call == nil {
+		if len(out.Calls) > 0 {
+			out.FinalText = "" // 関数の呼び出しがある応答は最終回答ではない
+		}
 		return out, nil
 	}
 	if call.CallID == "" {
@@ -160,6 +205,19 @@ func parseResponse(res *responses.Response) (StepOutput, error) {
 	}
 	out.Actions = ops
 	return out, nil
+}
+
+// liveFunctionAllowed は live の方式で name の平らな関数を呼んでよいか（LiveTools にある annotate・confirm_with_owner）。
+func liveFunctionAllowed(live domain.LiveMode, name string) bool {
+	if !liveFunctionName(name) {
+		return false
+	}
+	for _, t := range LiveTools(live) {
+		if t.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 func responseProblem(res *responses.Response) string {

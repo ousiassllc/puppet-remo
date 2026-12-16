@@ -216,6 +216,11 @@ type agentOpts struct {
 	chatgptGate, codexGate   PlanGate
 	// noKey は OpenAI API キーを登録しない（プランの経路はキーが要らない）。
 	noKey bool
+	// marks はライブ操作の印の描画先（AgentServiceConfig.Marks）。wrapControl は Agent に渡す Control を包む（Do の回数を数える・Do の途中で Steer するなど）。
+	marks       MarkSink
+	wrapControl func(Control) Control
+	// monitors は偽のキャプチャのモニター（空なら agentMonitor 1 枚）。
+	monitors []domain.Monitor
 	// wrapInput は Control の入力（app なら FakeApp）を包む（注入のあとにウィンドウを変えるなど）。
 	wrapInput func(platform.InputInjector) platform.InputInjector
 }
@@ -229,7 +234,11 @@ func newAgentEnv(t *testing.T, o agentOpts) *agentEnv {
 	e := le.ctlEnv
 
 	// 画像の縮小・PNG の符号化は -race で遅いので、小さなモニター（960x540。最大辺 320 で 1/3 に縮小）で動かす。
-	e.capturer = platformtest.NewFakeCapturer(agentMonitor)
+	monitors := o.monitors
+	if len(monitors) == 0 {
+		monitors = []domain.Monitor{agentMonitor}
+	}
+	e.capturer = platformtest.NewFakeCapturer(monitors...)
 	var app *platformtest.FakeApp
 	var input platform.InputInjector = e.input
 	if o.app {
@@ -315,9 +324,13 @@ func newAgentEnv(t *testing.T, o agentOpts) *agentEnv {
 		tasks = o.wrapTasks(tasks)
 	}
 	ae.limit = &ctlTimers{}
+	agentControl := e.control
+	if o.wrapControl != nil {
+		agentControl = o.wrapControl(agentControl)
+	}
 	ae.agent, err = NewAgent(AgentServiceConfig{
-		AfterFunc: ae.limit.AfterFunc,
-		Tasks:     tasks, Clients: db.Clients(), Settings: ae.cfg, Control: e.control, Leases: e.leases, Kill: e.kill,
+		AfterFunc: ae.limit.AfterFunc, Marks: o.marks,
+		Tasks: tasks, Clients: db.Clients(), Settings: ae.cfg, Control: agentControl, Leases: e.leases, Kill: e.kill,
 		Approval: le.approval, Model: model, ChatGPTModel: o.chatgptModel, CodexModel: o.codexModel, ChatGPT: o.chatgptGate, Codex: o.codexGate, Windows: e.windows, Fast: ae.fast, Audit: e.audit, Bus: bus, Disabler: ae.cfg, Clock: e.clock, IDs: &taskIDs{}, Logger: logger,
 		ModelTimeout: o.modelTimeout, CancelSettleWait: o.cancelWait,
 	})

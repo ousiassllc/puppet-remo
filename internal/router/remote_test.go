@@ -321,3 +321,51 @@ func TestRemoteResponsesCarryCSP(t *testing.T) {
 		}
 	}
 }
+
+// ライブ操作（#313）は文字だけがリモートにある。声のルート（/live/voice*・同意）は、リモートのルーターには無い（ホスト GUI だけ。FR-LV08）。
+func TestRemoteServesTheLivePageButNoVoiceRoutes(t *testing.T) {
+	k := newRemote(t)
+	rec := k.do(http.MethodGet, "/live")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `data-voice-reason="host_only"`) {
+		t.Fatalf("GET /live = %d, want the text-only live page\n%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "remo-live-voice") {
+		t.Error("the remote live page must not offer the microphone")
+	}
+	csrf := func(r *http.Request) { r.Header.Set(middleware.CSRFHeader, "1") }
+	if rec := k.do(http.MethodGet, "/live/panel", csrf); rec.Code != http.StatusOK {
+		t.Errorf("GET /live/panel = %d, want 200", rec.Code)
+	}
+	if rec := k.do(http.MethodPost, "/live/start", csrf); rec.Code != http.StatusBadRequest {
+		// フォームが無い（text が空）ので、入力の不備。ルートはある。
+		t.Errorf("POST /live/start = %d, want 400 (the route exists; the text is empty)", rec.Code)
+	}
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodPost, "/live/voice"},
+		{http.MethodGet, "/live/voice/v1"},
+		{http.MethodPost, "/live/voice/v1/audio"},
+		{http.MethodDelete, "/live/voice/v1"},
+		{http.MethodPut, "/live/voice/consent"},
+	} {
+		if rec := k.do(tc.method, tc.path, csrf); rec.Code != http.StatusNotFound {
+			t.Errorf("%s %s = %d, want 404 (voice is host-GUI only)", tc.method, tc.path, rec.Code)
+		}
+	}
+	if len(k.fakes.Live.Starts) != 0 {
+		t.Error("nothing must have started")
+	}
+}
+
+// リモートの応答はマイク・カメラ・位置情報を禁じる（連鎖の拒否にも付く）。
+func TestRemoteResponsesForbidMicrophoneCameraAndGeolocation(t *testing.T) {
+	k := newRemote(t)
+	for _, p := range []string{"/viewer", "/live", "/mcp", "/nope", "/static/js/app.js"} {
+		if got := k.do(http.MethodGet, p).Header().Get("Permissions-Policy"); got != middleware.PermissionsPolicyRemote {
+			t.Errorf("GET %s: Permissions-Policy = %q, want %q", p, got, middleware.PermissionsPolicyRemote)
+		}
+	}
+	k.kill.active = true
+	if got := k.do(http.MethodGet, "/live").Header().Get("Permissions-Policy"); got != middleware.PermissionsPolicyRemote {
+		t.Errorf("kill switch rejection: Permissions-Policy = %q", got)
+	}
+}

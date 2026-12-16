@@ -37,6 +37,9 @@ type run struct {
 	out       outcome
 	// scope は window_id つきのタスクの対象と基準 S（#158）。スコープなしは nil。
 	scope *agentScope
+	// live はライブ操作（#313）の状態。通常のタスクは nil。steered は直近のバッチをオーナーの文で中断したこと（ループの goroutine だけが触る）。
+	live    *liveRun
+	steered bool
 }
 
 // outcome はタスクの結末（終了状態の元）。
@@ -89,8 +92,11 @@ func (r *run) execute() {
 // loop は docs §5.6 の擬似コード。リースを取得し、高速パス（有効なら）→ OpenAI のループの順に進めて、結末を返す。
 func (r *run) loop() outcome {
 	ctx := r.ctx
-	if err := r.acquireLease(); err != nil {
-		return r.acquireFailure(err)
+	// guide（ライブ操作）は入力しないのでリースを取らない（画面を撮って印を出すだけ。取得・承認・解放はすべて飛ばす）。
+	if !r.guide() {
+		if err := r.acquireLease(); err != nil {
+			return r.acquireFailure(err)
+		}
 	}
 	r.markRunning()
 	r.armLimitTimer()
@@ -100,8 +106,8 @@ func (r *run) loop() outcome {
 	}
 
 	var summary []string
-	// 高速パスはスコープ付き（window_id つき）では使わない（Enabled も Run も呼ばない。UIA の読み取り・TypeSafe への送信も起きない。FR-G22）。
-	if fast := r.a.cfg.Fast; r.scope == nil && fast != nil && fast.Enabled(ctx) {
+	// 高速パスはスコープ付き（window_id つき）・ライブ操作では使わない（Enabled も Run も呼ばない。UIA の読み取り・TypeSafe への送信も起きない。FR-G22）。
+	if fast := r.a.cfg.Fast; r.scope == nil && r.live == nil && fast != nil && fast.Enabled(ctx) {
 		h, err := fast.Run(ctx, r)
 		if err != nil {
 			return r.failure(err)
@@ -114,25 +120,45 @@ func (r *run) loop() outcome {
 	if err != nil {
 		return r.failure(err)
 	}
-	r.hist = openai.NewHistory(agentInstruction(r.task.Prompt), joinSummary(summary), shot, r.cfg.KeepScreenshots)
+	instruction := agentInstruction(r.task.Prompt)
+	if r.live != nil {
+		instruction = liveInstruction(r.live.mode, r.task.Prompt)
+	}
+	r.hist = openai.NewHistory(instruction, joinSummary(summary), shot, r.cfg.KeepScreenshots)
 
 	for {
 		if err := r.checkBeforeStep(); err != nil {
 			return r.failure(err)
 		}
 		// リースの確認は活動として数える（モデルの呼び出しの間にアイドルタイムアウトで解放されない）。剥奪・解放はここでも分かる。
-		if err := r.a.cfg.Leases.Check(r.actor); err != nil {
-			return r.failure(err)
+		if !r.guide() {
+			if err := r.a.cfg.Leases.Check(r.actor); err != nil {
+				return r.failure(err)
+			}
 		}
+		r.drainOwnerNotes() // 届いたオーナーの文を、モデルの次の呼び出しの前に履歴へ（ライブ操作）
 		out, err := r.modelStep(ctx)
 		if err != nil {
 			return r.failure(err)
 		}
 		r.countOpenAIStep(out.Usage)
-		if out.CallID == "" { // computer_call が無い = 最終回答（完了を宣言できるのは OpenAI だけ。FR-G13）
+		if r.checkSteered() != nil {
+			// モデルを呼んでいる間にオーナーの文が届いた: この応答は実行せず履歴にも入れず、文を読ませて呼び直す。
+			continue
+		}
+		r.steered = false
+		if out.CallID == "" && len(out.Calls) == 0 { // computer_call も関数の呼び出しも無い = 最終回答（完了を宣言できるのは OpenAI だけ。FR-G13）
 			return outcome{status: domain.TaskCompleted, result: domain.TruncateRunes(out.FinalText, MaxAgentResultRunes)}
 		}
 		r.hist.AddOutput(out.Items)
+		if err := r.guardGuide(out.Actions); err != nil {
+			return r.failure(err)
+		}
+		// ライブ操作の関数（annotate・confirm_with_owner）は、同じ応答の computer_call の操作より前に実行する。
+		skipped, err := r.runLiveCalls(ctx, out.Calls)
+		if err != nil {
+			return r.failure(err)
+		}
 		if len(out.SafetyChecks) > 0 {
 			if err := r.askSafety(ctx, out.SafetyChecks); err != nil {
 				return r.failure(err)
@@ -142,26 +168,44 @@ func (r *run) loop() outcome {
 		if err != nil {
 			return r.failure(err)
 		}
+		yielded = yielded || r.steered
+		total := len(out.Actions) + skipped
 		// 中断の監査は撮影の前に書く: 中断した直後のメニューが撮れずに失敗しても、実行・一部実行・未実行の件数が監査に残る
 		// （中断された Op は agent.step の行を残さないので、部分的に注入した入力の記録はこの行だけ）。
 		if yielded {
-			r.auditYield(ctx, executed, len(out.Actions), partial)
+			r.auditYield(ctx, executed, total, partial)
 		}
 		shot, err := r.observeScreen(ctx)
 		if err != nil {
 			return r.failure(err)
 		}
+		if out.CallID == "" { // 関数の呼び出しだけの応答（annotate など）: 新しい画面を user の画像で続ける
+			r.hist.AddUserImage(shot, r.yieldText(yielded, executed, total, partial))
+			continue
+		}
 		r.hist.AddComputerOutput(out.CallID, shot, out.SafetyChecks)
 		if yielded {
-			r.hist.AddUserNote(yieldNote(executed, len(out.Actions), partial)) // computer_call_output の直後
+			r.hist.AddUserNote(r.yieldText(yielded, executed, total, partial)) // computer_call_output の直後
 		}
 	}
+}
+
+// yieldText は中断をモデルへ伝える文（中断していなければ空）。オーナーの文による中断は steerNote、対象グループの変化は yieldNote。
+func (r *run) yieldText(yielded bool, executed, total int, partial bool) string {
+	switch {
+	case !yielded:
+		return ""
+	case r.steered:
+		return steerNote(executed, total-executed)
+	}
+	return yieldNote(executed, total, partial)
 }
 
 // runActions は 1 回の応答の actions[]（Op に写した列）を順に実行する。スコープ付きでは、座標を基準 S の原点・縮小率で物理座標に変換し
 // （バッチの最後まで同じ）、入力の注入の直前ごとに対象グループを基準と比べる（observe）。メンバーの増減だけが検出されたら、残りを実行せずに
 // yielded を返す。executed は最後まで実行した Op の数。partial は、中断した Op がすでに一部を注入していた（キー・文字の複数回の注入の途中、
 // クリックの移動のあと）こと。その Op は executed に数えず、モデルへは「一部だけ実行済み」と伝える（未実行と伝えて重複入力を招かない）。
+// ライブ操作では、オーナーの文が届いたら（errSteered）同じく残りを実行せずに yielded を返す（r.steered）。
 // 拒否・ブロックが 1 件でもあれば、残りは実行せず err（FR-G07）。
 func (r *run) runActions(ctx context.Context, ops []domain.Op) (executed int, yielded, partial bool, err error) {
 	if r.scope != nil {
@@ -169,6 +213,12 @@ func (r *run) runActions(ctx context.Context, ops []domain.Op) (executed int, yi
 	}
 	for _, op := range ops {
 		if err := r.doOp(ctx, op); err != nil {
+			// オーナーの文が届いた（ライブ操作）: 残りは実行しない。保証するのは、まだ注入を始めていないアクションは停止・オーナーの文のあとに
+			// 実行されないこと。Control.do の最後の ctx の検査を越えて注入が始まったアクションは、完了しうる（一部実行は partial で伝える）。
+			if errors.Is(err, errSteered) {
+				r.steered = true
+				return executed, true, false, nil
+			}
 			if r.scope != nil && IsGroupChanged(err) {
 				return executed, true, IsGroupChangedPartial(err), nil
 			}
@@ -180,10 +230,17 @@ func (r *run) runActions(ctx context.Context, ops []domain.Op) (executed int, yi
 }
 
 // doOp は Op 1 件を実行する: 取り消し・実行時間の検査 → （スコープ付きなら座標の変換と対象グループの観察）→ Control.Do。
-// 拒否・ブロック・対象グループの変化（IsGroupChanged）は err で返す。両方の経路（computer ツール・関数ツール）が使う。
+// 拒否・ブロック・対象グループの変化（IsGroupChanged）・オーナーの文の到着（errSteered。ライブ操作）は err で返す。
+// 両方の経路（computer ツール・関数ツール）が使う。
 func (r *run) doOp(ctx context.Context, op domain.Op) error {
-	if err := r.checkBeforeAction(); err != nil {
+	if err := r.checkBeforeAction(); err != nil { // 取り消し（Steer の「止めて」を含む）はここで必ず止まる: 次のアクションは実行しない
 		return err
+	}
+	if err := r.checkSteered(); err != nil {
+		return err
+	}
+	if r.guide() {
+		return r.guideOp(ctx, op) // guide は Control.Do を通さない（入力は拒否、wait だけ待つ）
 	}
 	step := AgentStep{No: r.task.StepCount, Route: AgentRouteOpenAI}
 	if r.scope != nil {
@@ -198,13 +255,18 @@ func (r *run) doOp(ctx context.Context, op domain.Op) error {
 	return err
 }
 
-// auditYield は中断（対象グループの変化）を監査 agent.batch_yielded に残す（実行・一部実行・未実行の件数と理由。タイトル・入力文字は含めない）。
+// reasonOwnerSpoke は agent.batch_yielded の reason のうち、オーナーの文が届いたもの（ライブ操作。#313）。
+const reasonOwnerSpoke = "owner_spoke"
+
+// auditYield は中断（対象グループの変化・オーナーの文の到着）を監査 agent.batch_yielded に残す（実行・一部実行・未実行の件数と理由。タイトル・入力文字は含めない）。
 func (r *run) auditYield(ctx context.Context, executed, total int, partial bool) {
-	d := r.scope.diff
 	notExecuted := total - executed
-	detail := map[string]any{
-		"step": r.task.StepCount, "executed": executed, "not_executed": notExecuted, "reason": ReasonGroupChanged,
-		"added": len(d.Added), "removed": len(d.Removed),
+	detail := map[string]any{"step": r.task.StepCount, "executed": executed, "not_executed": notExecuted}
+	if r.steered { // オーナーの文が届いたための中断（ライブ操作。対象グループは見ない）
+		detail["reason"] = reasonOwnerSpoke
+	} else {
+		d := r.scope.diff
+		detail["reason"], detail["added"], detail["removed"] = ReasonGroupChanged, len(d.Added), len(d.Removed)
 	}
 	if partial {
 		detail["not_executed"] = notExecuted - 1
@@ -376,7 +438,7 @@ func (r *run) modelStep(ctx context.Context) (openai.StepOutput, error) {
 	}
 	mctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	out, err := r.a.cfg.Model.Step(mctx, openai.StepInput{Model: r.cfg.Model, History: r.hist})
+	out, err := r.a.cfg.Model.Step(mctx, openai.StepInput{Model: r.cfg.Model, History: r.hist, Live: r.liveMode()})
 	if err == nil {
 		return out, nil
 	}
@@ -532,6 +594,7 @@ func (r *run) persist() {
 	if err := r.a.cfg.Tasks.Update(ctx, r.task); err != nil {
 		r.a.log.Warn("agent task row was not updated", "task_id", r.id, "error", err)
 	}
+	r.syncLive()
 }
 
 // finish は終了処理（execute の defer から 1 回だけ）: 押下中の入力を離す → リースの解放 → 終了状態を保存 → 監査。
@@ -543,6 +606,7 @@ func (r *run) finish() {
 			r.a.log.Error("agent task finish panicked", "task_id", r.id, "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
 		}
 	}()
+	r.clearMarks() // 画面の印は、タスクの終了（成功・失敗・中断のどれでも）で消す。入力の解放の失敗・panic に巻き込まれないよう先に消す
 	r.releaseControl()
 
 	now := r.a.cfg.Clock.Now()
@@ -558,6 +622,7 @@ func (r *run) finish() {
 		r.a.log.Error("agent task end was not saved", "task_id", r.id, "error", err)
 	}
 	r.task = t
+	r.finishLive()
 	r.a.record(ctx, r.a.taskEndEntry(r, now))
 	r.a.log.Info("agent task finished", "task_id", r.id, "status", string(t.Status), "error_code", t.ErrorCode,
 		"steps", t.StepCount, "fast_steps", t.FastSteps, "openai_steps", t.OpenAISteps)
@@ -565,7 +630,15 @@ func (r *run) finish() {
 
 // releaseControl は押下中の入力を離し、リースを解放する（リースの解放は入力の解放が失敗・panic しても行う）。
 func (r *run) releaseControl() {
+	if r.guide() { // guide はリースを取らず、入力も注入していない
+		return
+	}
 	defer r.a.cfg.Leases.Release(r.actor)
+	defer func() { // 入力の解放の panic で、終了状態の保存・監査・ライブの見え方（finish の続き）を飛ばさない
+		if p := recover(); p != nil {
+			r.a.log.Error("agent task panicked while releasing held input", "task_id", r.id, "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
+		}
+	}()
 	if err := r.a.cfg.Control.ReleaseInput(); err != nil {
 		r.a.log.Error("agent task could not release held input", "task_id", r.id, "error", err)
 	}
@@ -583,6 +656,9 @@ func (a *AgentService) taskStartEntry(r *run) repository.AuditEntry {
 	}
 	if r.task.Scoped() {
 		detail["target"] = targetDetail(r.task)
+	}
+	if r.live != nil {
+		detail["live"], detail["host_owned"] = string(r.live.mode), r.actor.HostOwned
 	}
 	e.DetailJSON = marshalDetail(detail)
 	return e

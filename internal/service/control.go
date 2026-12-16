@@ -374,6 +374,11 @@ func (c *control) do(ctx context.Context, who domain.Actor, op domain.Op, tr *ju
 	if err := c.checkHostInput(op); err != nil {
 		return Result{}, leaseID, nil, err
 	}
+	// 検査から注入までの間に、呼び出し元が取り消された（停止・キルスイッチによるタスクの中断）ときは注入しない。
+	// これより後（execute の中）に取り消されても、すでに始まった注入は完了しうる。
+	if err := ctx.Err(); err != nil {
+		return Result{}, leaseID, nil, err
+	}
 	res, err := c.execute(ctx, p, sr)
 	return res, leaseID, p.op, err
 }

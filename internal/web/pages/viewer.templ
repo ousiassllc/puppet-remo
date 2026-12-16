@@ -8,7 +8,7 @@ import (
 
 // Viewer はビューアのページ（FR-W01）。HX-Request のときは、ハンドラが organisms.ViewerRoot だけを返す。
 templ Viewer(v view.Viewer) {
-	@layout.Remote("ビューア") {
+	@layout.Remote("ビューア", organisms.RemoteNavViewer) {
 		@organisms.ViewerRoot(v)
 	}
 }

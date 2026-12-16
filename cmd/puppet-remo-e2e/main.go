@@ -28,6 +28,7 @@ import (
 func main() {
 	port := flag.Int("port", 18765, "リモートルーターのポート（loopback。設定 server.port と Host 検査のポート）")
 	control := flag.String("control", "127.0.0.1:18766", "制御エンドポイントの待ち受けアドレス（loopback の IP リテラルだけ）")
+	gui := flag.String("gui", "", "ホスト GUI のルーターの待ち受けアドレス（loopback の IP リテラルだけ。空なら待ち受けない。声の画面の確認用）")
 	flag.Parse()
 
 	handler, err := static.Handler()
@@ -36,7 +37,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := app.RunE2E(ctx, app.E2EOptions{Port: *port, ControlAddr: *control, Static: handler}); err != nil {
+	if err := app.RunE2E(ctx, app.E2EOptions{Port: *port, ControlAddr: *control, GUIAddr: *gui, Static: handler}); err != nil {
 		stop()
 		log.Fatal(err)
 	}

@@ -206,6 +206,12 @@ type Deps struct {
 	ChatGPT       ChatGPT
 	Codex         Codex
 
+	// Live・LiveVoice・LiveVoiceSettings はライブ操作（#313。FR-LV01〜LV11）。操作主体はいつも service.HostActor。
+	// 声（LiveVoice・LiveVoiceSettings）はホスト GUI のルーターだけが持つ。
+	Live              service.LiveAgent
+	LiveVoice         service.LiveVoice
+	LiveVoiceSettings service.LiveVoiceSettings
+
 	// Location は表示する時刻のタイムゾーン。nil なら time.Local。
 	Location *time.Location
 	Logger   *slog.Logger // nil なら slog.Default()
@@ -232,7 +238,8 @@ type Handler struct {
 func New(d Deps) (*Handler, error) {
 	switch {
 	case d.Status == nil, d.Sessions == nil, d.Leases == nil, d.KillSwitch == nil,
-		d.Admin == nil, d.Approval == nil, d.Settings == nil, d.Apps == nil, d.Logs == nil, d.Audit == nil, d.Updates == nil, d.AgentSettings == nil, d.ChatGPT == nil, d.Codex == nil, d.Tasks == nil, d.Events == nil, d.Clock == nil:
+		d.Admin == nil, d.Approval == nil, d.Settings == nil, d.Apps == nil, d.Logs == nil, d.Audit == nil, d.Updates == nil, d.AgentSettings == nil, d.ChatGPT == nil, d.Codex == nil, d.Tasks == nil, d.Events == nil, d.Clock == nil,
+		d.Live == nil, d.LiveVoice == nil, d.LiveVoiceSettings == nil:
 		return nil, errors.New("gui: all dependencies except Location, Logger and Heartbeat are required")
 	}
 	h := &Handler{d: d, log: d.Logger, loc: d.Location, hb: d.Heartbeat}

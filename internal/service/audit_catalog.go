@@ -42,7 +42,11 @@ var AuditCatalog = []AuditRequirement{
 	{Item: "エージェントのタスクのライフサイクル・安全チェック（kind = agent）", Events: []string{
 		agentTaskStartAuditEvent, agentTaskEndAuditEvent, agentSafetyCheckAuditEvent, agentTaskCancelAuditEvent,
 	}},
-	{Item: "エージェントのバッチの中断（対象グループの変化。#158。kind = agent）", Events: []string{agentBatchYieldedAuditEvent}},
+	{Item: "ライブ操作の音声入力の開始・終了と音声同意（FR-LV10。kind = live。本文・音声は記録しない）", Events: []string{
+		liveVoiceStartAuditEvent, liveVoiceStopAuditEvent, liveVoiceConsentAuditEvent,
+	}},
+	{Item: "エージェントのバッチの中断（対象グループの変化・ライブ操作のオーナーの指示の到着。#158・#313。kind = agent）", Events: []string{agentBatchYieldedAuditEvent}},
+	{Item: "ライブ操作の印とオーナーへの確認（#313。kind = agent。印の文字・確認の文面は記録しない）", Events: []string{agentAnnotateAuditEvent, agentConfirmAuditEvent}},
 	{Item: "ChatGPT のプラン経路のサインイン・解除・認可切れ・使用量の上限・再開（FR-G28〜G30。kind = agent）", Events: []string{
 		chatgptSignInStartAuditEvent, chatgptSignInAuditEvent, chatgptSignOutAuditEvent, chatgptResumeAuditEvent, chatgptReauthAuditEvent,
 		chatgptUsageLimitAuditEvent,

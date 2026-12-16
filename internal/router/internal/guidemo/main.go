@@ -10,6 +10,8 @@
 // 承認ダイアログのページ（/approvals/ap-demo-001。残り時間は固定の偽の時計で 60 秒のまま）が開ける。held_agent は、エージェントのタスクが操作権を
 // 保持している状態（ダッシュボードに実行中タスクと中断ボタン、強制剥奪）。終了済みのタスク（/tasks）はいつも入る。
 // -agent で、エージェント設定の状態（OpenAI キー登録済み・ChatGPT のプランの接続方式の各状態・Codex 経由の各状態）を選べる（偽の service。実際の ChatGPT・Codex には接続しない）。
+// -live で、ライブ操作（/live）の状態（待機・実行中の操作する／教えるだけ・完了・失敗・声を使えない理由の 3 種）を選べる（偽の service。声のカードのマイクのボタンは、
+// ブラウザのマイクで動く。Playwright は --use-fake-device-for-media-stream --use-fake-ui-for-media-stream。聞こえた言葉・途中の文字は架空の固定の文）。
 // -approval（none / safety_check / judge_action。既定 none）で、エージェントの承認ダイアログ（/approvals/ap-demo-sc・/approvals/ap-demo-ja）を出す。
 package main
 
@@ -44,8 +46,9 @@ func main() {
 	lease := flag.String("lease", leaseHeld, "操作権の状態（idle / pending_approval / held / held_agent）")
 	approval := flag.String("approval", approvalNone, "エージェントの承認ダイアログ（none / safety_check / judge_action）")
 	agent := flag.String("agent", agentEmpty, "エージェント設定の状態（"+agentStatesHelp+"）")
+	live := flag.String("live", liveIdle, "ライブ操作（/live）の状態（"+liveStatesHelp+"）")
 	flag.Parse()
-	if err := run(*addr, *lease, *approval, *agent); err != nil {
+	if err := run(*addr, *lease, *approval, *agent, *live); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -85,7 +88,7 @@ var agentStates = []string{
 	agentCodexMissing, agentCodexInstalling, agentCodexSignedOut, agentCodexConnected, agentCodexUsageLimited,
 }
 
-func run(addr, lease, approval, agent string) error {
+func run(addr, lease, approval, agent, live string) error {
 	if lease != leaseIdle && lease != leasePending && lease != leaseHeld && lease != leaseHeldAgent {
 		return fmt.Errorf("guidemo: -lease は idle / pending_approval / held / held_agent のどれか（%q）", lease)
 	}
@@ -94,6 +97,9 @@ func run(addr, lease, approval, agent string) error {
 	}
 	if !slices.Contains(agentStates, agent) {
 		return fmt.Errorf("guidemo: -agent は %v のどれか（%q）", agentStates, agent)
+	}
+	if !slices.Contains(liveStates, live) {
+		return fmt.Errorf("guidemo: -live は %v のどれか（%q）", liveStates, live)
 	}
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -105,6 +111,7 @@ func run(addr, lease, approval, agent string) error {
 
 	f := seed(lease, approval)
 	seedAgent(f, agent)
+	seedLive(f, live)
 	deps := f.Deps()
 	h, err := gui.New(deps)
 	if err != nil {

@@ -37,3 +37,21 @@ func Call(callID string, ops ...domain.Op) StepOutput {
 func Final(text string) StepOutput {
 	return StepOutput{FinalText: text, Usage: Usage{InputTokens: 1300, OutputTokens: 20}}
 }
+
+// Annotate は関数 annotate（ライブ操作の印。#313）を 1 回呼ぶ応答（callID は空にしない）。API キーの経路の function_call として返る。
+func Annotate(callID string, marks ...domain.Mark) StepOutput {
+	return StepOutput{
+		Calls: []openai.ToolCall{{CallID: callID, Name: openai.AnnotateToolName, Op: domain.Annotate{Marks: marks}}},
+		Items: []OutputItem{{Raw: json.RawMessage(fmt.Sprintf(`{"type":"function_call","call_id":%q,"name":%q,"status":"completed"}`, callID, openai.AnnotateToolName))}},
+		Usage: Usage{InputTokens: 1200, OutputTokens: 40},
+	}
+}
+
+// ConfirmWithOwner は関数 confirm_with_owner（取り返しのつかない操作の前の確認。#313）を 1 回呼ぶ応答。
+func ConfirmWithOwner(callID, summary string) StepOutput {
+	return StepOutput{
+		Calls: []openai.ToolCall{{CallID: callID, Name: openai.ConfirmToolName, Op: domain.Confirm{Summary: summary}}},
+		Items: []OutputItem{{Raw: json.RawMessage(fmt.Sprintf(`{"type":"function_call","call_id":%q,"name":%q,"status":"completed"}`, callID, openai.ConfirmToolName))}},
+		Usage: Usage{InputTokens: 1200, OutputTokens: 40},
+	}
+}

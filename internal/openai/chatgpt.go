@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/openai/openai-go/v3/responses"
+
+	"github.com/ousiassllc/puppet-remo/internal/domain"
 )
 
 // このファイルは接続方式 chatgpt（公式の Sign in with ChatGPT。FR-G26）の Model。
@@ -204,7 +206,7 @@ func (c *chatgptClient) Step(ctx context.Context, in StepInput) (StepOutput, err
 		Model:        in.Model,
 		Instructions: in.Instructions,
 		Input:        input,
-		Tools:        []any{desktopNamespaceTool()},
+		Tools:        []any{desktopNamespaceToolFor(in.Live)},
 		Store:        false,
 		Stream:       true,
 	})
@@ -232,10 +234,15 @@ type chatgptRequest struct {
 	Stream       bool                         `json:"stream"`
 }
 
-// desktopNamespaceTool は DesktopTools を namespace desktop の関数ツールにまとめた tools の要素（FR-G26・G27）。
-func desktopNamespaceTool() map[string]any {
-	fns := make([]any, 0, len(DesktopTools))
-	for _, t := range DesktopTools {
+// desktopNamespaceToolFor は namespace desktop の関数ツールにまとめた tools の要素（FR-G26・G27）。通常のタスク（live が空）は DesktopTools、
+// ライブ操作（#313）は LiveTools(live)。
+func desktopNamespaceToolFor(live domain.LiveMode) map[string]any {
+	tools := DesktopTools
+	if live != "" {
+		tools = LiveTools(live)
+	}
+	fns := make([]any, 0, len(tools))
+	for _, t := range tools {
 		fns = append(fns, map[string]any{
 			"type":        "function",
 			"name":        t.Name,
@@ -247,7 +254,7 @@ func desktopNamespaceTool() map[string]any {
 	return map[string]any{
 		"type":        "namespace",
 		"name":        DesktopNamespace,
-		"description": DesktopNamespaceDescription,
+		"description": NamespaceDescriptionFor(live),
 		"tools":       fns,
 	}
 }

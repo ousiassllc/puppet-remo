@@ -19,6 +19,8 @@ import (
 //     指示はタスク（Actor.SessionID = task_id）から読む。読めなければ「エージェント実行中」だけ。
 //   - held でなくなったら（解放・アイドル解放・強制剥奪・キルスイッチ・切断）、または承認待ち（pending_approval）の間は隠す。
 //   - モニター一覧が取れない・0 台のときはログに残すだけで、リースの取得は妨げない（オーバーレイは出さない）。
+//   - ライブ操作の印（丸・矢印・文字。FR-LV04）も同じ controller が出し入れする（overlay_marks.go）。印はリースの有無とは無関係で、
+//     持ち主のタスクの ClearMarks・キルスイッチ・シャットダウンで消える。
 //
 // Bus のイベントは捨てられうるので、イベントの中身ではなく LeaseManager.Holder の今の状態を真実の源にする。
 type overlayController struct {
@@ -31,6 +33,11 @@ type overlayController struct {
 
 	mu    sync.Mutex
 	shown string // 今出しているオーバーレイのラベル（出していなければ空）
+
+	// 印（ライブ操作。overlay_marks.go）。marksMu は、描画の呼び出し（Windows への出し入れ）の順序も守る。
+	marksMu    sync.Mutex
+	marksShown bool
+	marksTask  string // 印の持ち主のタスク（marksShown のときだけ意味がある）
 }
 
 // taskReader はタスクの読み取り（service.TaskAdmin が満たす）。
@@ -43,13 +50,17 @@ func newOverlayController(w Windows, leases service.LeaseManager, capture platfo
 }
 
 // Watch は購読を（戻る前に）済ませて、リースの変化に従ってオーバーレイを出し入れする goroutine を始める。ctx の終了で、
-// 出しているオーバーレイを隠してから、返したチャネルを閉じる（シャットダウンで隠す）。購読を取りこぼさないよう、起動時にも 1 度確かめる。
+// 出しているオーバーレイと印を隠してから、返したチャネルを閉じる（シャットダウンで隠す）。購読を取りこぼさないよう、起動時にも 1 度確かめる。
+// キルスイッチの発動・解除の通知では、印を隠す（リースを持たない案内モードの印も消すため）。
 func (o *overlayController) Watch(ctx context.Context) <-chan struct{} {
 	events, cancel := o.bus.Subscribe(service.TopicLease)
+	killEvents, cancelKill := o.bus.Subscribe(service.TopicKillSwitch)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		defer cancel()
+		defer cancelKill()
+		defer o.hideMarks()
 		defer o.hide()
 		o.sync(ctx)
 		for {
@@ -58,6 +69,8 @@ func (o *overlayController) Watch(ctx context.Context) <-chan struct{} {
 				return
 			case <-events:
 				o.sync(ctx)
+			case <-killEvents:
+				o.hideMarks()
 			}
 		}
 	}()

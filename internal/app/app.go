@@ -137,6 +137,9 @@ type Config struct {
 	OpenAIModel     service.AgentModel
 	TypeSafeChooser service.AgentChooser
 	ChatGPTModel    service.AgentModel
+	// RealtimeBaseURL は声の文字起こし（OpenAI Realtime。#313）の接続先の差し替え口。**テストとオフラインのデモ専用**で、利用者の設定項目ではない
+	// （config・GUI には出さない）。空なら OpenAI の本番（wss://api.openai.com/v1/realtime）。E2E は loopback の偽サーバーを指す。
+	RealtimeBaseURL string
 
 	// Closers は Shutdown の最後（監査のキューを書き切ったあと）に閉じる。DB・プラットフォームの資源を渡す。
 	Closers []io.Closer
@@ -158,7 +161,8 @@ type App struct {
 	leases   service.LeaseManager
 	approval service.Approval              // リース取得の承認待ち（FR-L07）
 	dialogs  *approvalDialogs              // 承認待ちごとのダイアログの開閉（FR-H05）
-	overlay  *overlayController            // リース保持中の操作中オーバーレイの出し入れ（#69）
+	overlay  *overlayController            // リース保持中の操作中オーバーレイの出し入れ（#69）と、ライブ操作の印（#313）
+	live     *service.LiveVoiceService     // ホスト GUI の声の入力（OpenAI Realtime の文字起こし。#313。FR-LV08〜LV11）
 	agent    *service.AgentService         // 内蔵エージェント（FR-G。run_task / get_task / cancel_task の実体）
 	tasks    service.TaskAdmin             // ホスト GUI のタスク画面・ダッシュボード（FR-H10）
 	agentCfg *service.AgentSettingsService // エージェント設定（FR-H11）と、Agent・FastPath・RuleJudge が設定を読む窓口
@@ -383,11 +387,12 @@ func (a *App) build(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("command exec: %w", err)
 	}
+	// agent のオーバーレイの 2 行目（指示の要約）は TaskAdmin から読む。TaskAdmin は buildAgent の中で作るので、読む時点で a.tasks を引く。
+	// オーバーレイはエージェントの印の描画先（ライブ操作。#313）でもあるので、Agent より先に作る。
+	a.overlay = newOverlayController(cfg.Windows, a.leases, p.Capturer, a.bus, lateTasks{a}, a.log)
 	if err := a.buildAgent(control, killMgr); err != nil {
 		return err
 	}
-	// agent のオーバーレイの 2 行目（指示の要約）は TaskAdmin から読む。
-	a.overlay = newOverlayController(cfg.Windows, a.leases, p.Capturer, a.bus, a.tasks, a.log)
 
 	a.authz, err = service.NewAuthz(service.AuthzConfig{
 		WhoIs: cfg.WhoIs, Clients: cfg.Repo.Clients(), Tokens: cfg.Repo.Tokens(), ConnRequests: connRequests,
@@ -490,7 +495,7 @@ func (a *App) build(ctx context.Context) error {
 	}
 	a.web, err = webremote.New(webremote.Deps{
 		Sessions: a.viewers, Leases: a.leases, Control: control, Settings: a.settings, Tasks: a.tasks, Clock: cfg.Clock, Logger: a.log,
-		Windows: windowPicker,
+		Windows: windowPicker, Live: a.agent,
 	})
 	if err != nil {
 		return fmt.Errorf("web ui: %w", err)
@@ -541,6 +546,7 @@ func (a *App) buildRouters(kill service.KillSwitchState) error {
 		Status: a.tracker, Sessions: a.mcp, Leases: a.leases, KillSwitch: a.kill, Admin: a.admin, Approval: a.approval,
 		Settings: a.settings, Apps: a.apps, Logs: cfg.Logs, Updates: a.updater, Tasks: a.tasks, AgentSettings: a.agentCfg, Audit: service.NewAuditReader(cfg.Repo.Audit(), cfg.Repo.Thumbs()), Events: a.bus, Clock: cfg.Clock, Logger: a.log,
 		ChatGPT: a.chatgpt, Codex: a.codex,
+		Live: a.agent, LiveVoice: a.live, LiveVoiceSettings: a.live,
 	})
 	if err != nil {
 		return fmt.Errorf("gui handler: %w", err)
@@ -583,16 +589,33 @@ func (a *App) buildAgent(control service.Control, kill *service.KillSwitchManage
 		Approval: a.approval, Model: model, Windows: cfg.Platform.Windows, Fast: fast, Audit: a.audit, Bus: a.bus, Disabler: a.agentCfg, Clock: cfg.Clock, IDs: cfg.IDs, Logger: a.log,
 		ChatGPTModel: chatgptModel, ChatGPT: a.chatgpt,
 		CodexModel: a.codex.Model(), Codex: a.codex,
+		Marks: a.overlay,
 	})
 	if err != nil {
 		return fmt.Errorf("agent: %w", err)
 	}
 	kill.RegisterCloser("agent", func(context.Context) error { a.agent.CancelAll("kill_switch"); return nil })
+	// 声の入力（ライブ操作。#313）。OpenAI Realtime への接続は声のセッションを始めたときだけ。キルスイッチは Bus で購読して閉じる。
+	a.live, err = service.NewLiveVoiceService(service.LiveVoiceConfig{
+		Settings: a.agentCfg, Store: cfg.Repo.Settings(), Kill: kill, Agent: a.agent,
+		Transcriber: service.NewRealtimeTranscriber(p.Secrets, cfg.RealtimeBaseURL),
+		Audit:       a.audit, Clock: cfg.Clock, IDs: cfg.IDs, Bus: a.bus, Logger: a.log,
+	})
+	if err != nil {
+		return fmt.Errorf("live voice: %w", err)
+	}
 	a.tasks, err = service.NewTaskAdmin(service.TaskAdminConfig{Tasks: cfg.Repo.Tasks(), Steps: cfg.Repo.Audit(), Cancel: a.agent, Audit: a.audit})
 	if err != nil {
 		return fmt.Errorf("task admin: %w", err)
 	}
 	return nil
+}
+
+// lateTasks は a.tasks を読む時点で引く taskReader（オーバーレイを TaskAdmin より先に作るための橋渡し）。
+type lateTasks struct{ a *App }
+
+func (l lateTasks) Detail(ctx context.Context, id string) (service.TaskDetail, error) {
+	return l.a.tasks.Detail(ctx, id)
 }
 
 // sessionClosers は複数のセッションの表（MCP・WebSocket のビューア）を、1 つの service.SessionCloser として扱う。
