@@ -116,6 +116,7 @@ func TestPageTitleIsTwentyTwoSemibold(t *testing.T) {
 
 // T3: アプリ画面の文字の段は app.css の 5 段（text-page-title・text-section・text-item・text-sm・text-desc）と、ツールチップ（text-tip）・バッジ数（text-2xs）。
 // `text-xs`・`text-xl` 以上は @theme から外してあるので書かない（書いても効かない）。`text-base`・`text-lg` はダイアログ（確認モーダル・承認ダイアログ）だけに残す。
+// 例外は入力欄（atoms/input.templ だけ）の `max-sm:text-base`（640px 未満で 16px。iOS のフォーカス時の自動拡大を防ぐ。ガイド T3・#294）。
 func TestTemplsUseOnlyTheAppTypeScale(t *testing.T) {
 	gone := regexp.MustCompile(`\btext-(?:xs|xl|2xl|3xl)\b`)
 	dialogOnly := regexp.MustCompile(`\btext-(?:base|lg)\b`)
@@ -129,6 +130,9 @@ func TestTemplsUseOnlyTheAppTypeScale(t *testing.T) {
 			return err
 		}
 		for i, line := range strings.Split(string(src), "\n") {
+			if filepath.ToSlash(path) == "atoms/input.templ" {
+				line = strings.ReplaceAll(line, "max-sm:text-base", "")
+			}
 			if m := gone.FindString(line); m != "" {
 				t.Errorf("%s:%d: %s は文字の段から外した（text-desc / text-sm / text-item / text-section を使う）: %s", path, i+1, m, strings.TrimSpace(line))
 			}

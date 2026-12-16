@@ -393,7 +393,7 @@ func TestSettingsFormAuditAndUpdateFields(t *testing.T) {
 	if got := strings.Count(out, `<select`); got != 2 {
 		t.Errorf("want 2 selects, got %d", got)
 	}
-	if got := strings.Count(out, `<select id="set-update-channel" name="update.channel" class="block w-full min-w-0 rounded-md border bg-surface text-sm [&amp;[readonly]]:bg-bone disabled:cursor-not-allowed disabled:opacity-50 h-10 pl-3 pr-(--s-8) border-danger" aria-invalid`); got != 1 {
+	if got := strings.Count(out, `<select id="set-update-channel" name="update.channel" class="block w-full min-w-0 rounded-md border bg-surface text-sm max-sm:text-base [&amp;[readonly]]:bg-bone disabled:cursor-not-allowed disabled:opacity-50 h-10 pl-3 pr-(--s-8) border-danger" aria-invalid`); got != 1 {
 		t.Errorf("set-update-channel select must be invalid, got %d:\n%s", got, out)
 	}
 	if got := strings.Count(out, "checked"); got != 1 {
@@ -745,7 +745,9 @@ func TestToastAndAlertRoots(t *testing.T) {
 func TestSidebarAndHeaderFollowTheSkeleton(t *testing.T) {
 	nav := webtest.Render(t, organisms.Sidebar(view.Chrome{Active: view.NavClients}))
 	has(t, nav, "w-[78%]", "md:w-60", "space-y-2", "h-10", "bg-accent-soft text-ink", `aria-current="page"`, "text-mute")
-	hasNot(t, nav, "bg-slate", "md:w-56")
+	// ナビ項目はピル（--r-full。ガイド「アプリ UI」§3。#295）。8px の角にしない。
+	has(t, nav, "rounded-full")
+	hasNot(t, nav, "bg-slate", "md:w-56", "rounded-md")
 	header := webtest.Render(t, organisms.Header(view.Header{}))
 	has(t, header, "h-14", "border-b", "border-border")
 }
@@ -778,7 +780,7 @@ func TestSidebarLinksAreSwappedWithoutTheDrawerFrame(t *testing.T) {
 // スクラムはナビの外にあり、md 以上では出さない。
 func TestMobileNavToggleAndScrim(t *testing.T) {
 	header := webtest.Render(t, organisms.Header(view.Header{}))
-	has(t, header, "data-nav-toggle", `aria-controls="sidebar-nav"`, `aria-expanded="false"`, `aria-label="メニューを開く"`, "md:hidden", "<svg", `d="M3 12H21"`)
+	has(t, header, "data-nav-toggle", `aria-controls="sidebar-nav"`, `aria-expanded="false"`, `aria-label="メニューを開く"`, "md:hidden", "<svg", `d="M3 12H21"`, "rounded-full")
 	scrim := webtest.Render(t, organisms.NavScrim())
 	has(t, scrim, `id="nav-scrim"`, "nav-scrim", "bg-scrim", "md:hidden", "z-(--z-drawer)", `aria-hidden="true"`)
 	for _, out := range []string{header, scrim} {
