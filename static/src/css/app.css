@@ -782,6 +782,49 @@
     opacity: 0.5;
     cursor: not-allowed;
   }
+
+  /* 進捗バー（O12。エンジン取得の <progress>）: OS・ブラウザ標準の見た目にしない。高さ 6・--r-full・トラック --accent-soft・充填 --accent。
+   * CSP でインライン style が使えないので、ネイティブの <progress>（value・max・aria-label）はそのままにして、ここだけで描く。
+   * Firefox は progress 自身がトラックで ::-moz-progress-bar が充填、Blink・WebKit は ::-webkit-progress-bar がトラックで ::-webkit-progress-value が充填する。
+   * 疑似要素のセレクターは 1 つのルールに束ねない（知らない疑似要素が 1 つでもあると、ルール全体が無効になる）。 */
+  progress {
+    appearance: none;
+    box-sizing: border-box;
+    height: 6px;
+    border: 0;
+    border-radius: var(--r-full);
+    overflow: hidden;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  progress::-webkit-progress-bar {
+    background: var(--accent-soft);
+    border-radius: var(--r-full);
+  }
+  progress::-webkit-progress-value {
+    background: var(--accent);
+    border-radius: var(--r-full);
+  }
+  progress::-moz-progress-bar {
+    background: var(--accent);
+    border-radius: var(--r-full);
+  }
+  /* forced-colors（ハイコントラスト）では背景色が Canvas に置き換わり、トラックと充填の差が消える。トラックは CanvasText の 1px の輪郭で見せ、充填は Highlight にする。 */
+  @media (forced-colors: active) {
+    progress {
+      border: 1px solid CanvasText;
+      background: Canvas;
+    }
+    progress::-webkit-progress-bar {
+      background: Canvas;
+    }
+    progress::-webkit-progress-value {
+      background: Highlight;
+    }
+    progress::-moz-progress-bar {
+      background: Highlight;
+    }
+  }
 }
 
 /* ---- 重なり順・表・進捗（O4・O7）---- */

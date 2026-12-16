@@ -962,3 +962,22 @@ func TestPageGlowIsPlacedInEveryLayout(t *testing.T) {
 		}
 	}
 }
+
+// O12（#296）: エンジン取得の <progress> は OS・ブラウザ標準の見た目にしない。app.css が高さ 6・--r-full・トラック --accent-soft・充填 --accent で描き
+// （CSP でインライン style は使えない）、forced-colors では充填を Highlight にする。Blink・WebKit と Firefox の疑似要素はルールを分けて書く。
+func TestAppCSSStylesTheProgressBar(t *testing.T) {
+	css := readAppCSS(t)
+	for _, pat := range []string{
+		`(?s)\n  progress \{[^}]*appearance:\s*none;[^}]*height:\s*6px;[^}]*border-radius:\s*var\(--r-full\);[^}]*background:\s*var\(--accent-soft\);`,
+		`(?s)progress::-webkit-progress-bar \{[^}]*background:\s*var\(--accent-soft\);`,
+		`(?s)progress::-webkit-progress-value \{[^}]*background:\s*var\(--accent\);`,
+		`(?s)progress::-moz-progress-bar \{[^}]*background:\s*var\(--accent\);`,
+		`(?s)@media \(forced-colors: active\) \{\s*progress \{[^}]*border:\s*1px solid CanvasText;`,
+		`(?s)@media \(forced-colors: active\) \{[^@]*progress::-webkit-progress-value \{[^}]*background:\s*Highlight;`,
+		`(?s)@media \(forced-colors: active\) \{[^@]*progress::-moz-progress-bar \{[^}]*background:\s*Highlight;`,
+	} {
+		if !regexp.MustCompile(pat).MatchString(css) {
+			t.Errorf("app.css must match %s", pat)
+		}
+	}
+}
